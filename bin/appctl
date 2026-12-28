@@ -1,0 +1,87 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'socket'
+require 'io/console'
+require_relative '../lib/store'
+require_relative '../lib/auth'
+
+def setup_token
+  socket = ENV.fetch('NVR_SOCKET', '/tmp/nvr/control.sock')
+  token = UNIXSocket.open(socket) { |s| s.gets }
+  abort 'Initial setup is unavailable.' unless token
+  puts token
+rescue Errno::ENOENT, Errno::ECONNREFUSED
+  abort 'The service is unreachable or initial setup is complete.'
+end
+
+def confirm_recovery(store, message)
+  abort 'Use a local interactive terminal.' unless $stdin.tty? && $stdout.tty?
+  puts message
+  print "Type YES to confirm › "
+  abort 'Canceled.' unless $stdin.gets&.chomp == 'YES'
+
+  path = File.join(ENV.fetch('NVR_BACKUPS', '/backups'), "recovery-#{SecureRandom.hex(16)}.enc")
+  store.backup(path)
+  puts "Backup verified and saved to #{path}."
+end
+
+def reset_password(store, user, reset_totp)
+  abort 'No active administrator account has that name.' unless user && user['role'] == 'admin' && user['active']
+
+  text = "Reset the password for #{user['name']}"
+  text += ' and remove the second factor and recovery codes' if reset_totp
+  confirm_recovery(store, "#{text}?")
+  password = $stdin.getpass('New password › ')
+  confirmation = $stdin.getpass('Confirm new password › ')
+  verifier = NVR::Auth::Password.create(password, confirmation)
+  store.update do |state|
+    target = state['users'].fetch(user['id'])
+    target['verifier'] = verifier
+    target.delete('totp') if reset_totp
+    target['rev'] += 1
+    action = reset_totp ? 'offline_password_totp_reset' : 'offline_password_reset'
+    store.record(state, "#{action} #{user['id']}", 'local')
+  end
+  puts 'Password changed.'
+end
+
+def offline(action, arg, option)
+  store = NVR::Store.new
+  state = store.read { |s| s }
+  puts "Installation #{state.fetch('installation')}"
+  rules = state.fetch('rules', [])
+  case action
+  when 'rules'
+    rules.each { |r| puts [r['id'], r['kind'], r['network']].join(' ') }
+  when 'unblock'
+    entry = rules.find { |r| r['id'] == arg && r['kind'] != 'allow' }
+    abort 'Block not found.' unless entry
+    confirm_recovery(store, "Remove block #{arg} for #{entry['network']}?")
+    store.update do |s|
+      s['rules'].delete(entry)
+      store.record(s, "offline_unlock #{arg}", 'local')
+    end
+    puts 'Block removed.'
+  when 'reset-password'
+    reset_password(store, state.fetch('users').values.find { |u| u['name'] == arg }, option == '--reset-totp')
+  end
+ensure
+  store&.close
+end
+
+begin
+  case ARGV
+  in ['setup-token']
+    setup_token
+  in ['rules'] | ['unblock', String] | ['reset-password', String] | ['reset-password', String, '--reset-totp']
+    action, arg, option = ARGV
+    offline(action, arg, option)
+  else
+    abort 'appctl setup-token | rules | unblock ID | reset-password NAME [--reset-totp]'
+  end
+rescue NVR::Auth::Error, RuntimeError => e
+  abort e.message
+rescue SystemCallError, OpenSSL::Cipher::CipherError
+  abort 'Access failed. Check the storage volumes, key, and permissions.'
+end

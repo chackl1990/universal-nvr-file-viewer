@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NVR Viewer</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">
+  <script defer src="/nacl-fast.min.js"></script><script defer src="/channel.js"></script><script defer src="/live.js"></script>
+  <script defer src="/viewer.js"></script><script defer src="/admin.js"></script>
+</head>
+<body class="shell">
+<aside id="sidebar">
+  <a class="brand" href="#archive"><svg viewBox="0 0 36 36" aria-hidden="true"><rect x="1" y="1" width="34" height="34" rx="10"/><path d="M9 13v-3h5m8 0h5v3M9 23v3h5m8 0h5v-3M15 14l7 4-7 4z"/></svg>NVR <span>Viewer</span></a>
+  <nav aria-label="Main menu">
+    <a href="#archive" data-icon="grid">Recordings</a>
+    <div id="administration" hidden>
+      <small>Administration</small>
+      <a href="#cameras" data-icon="camera">Cameras</a>
+      <a href="#users" data-icon="users">Users</a>
+      <a href="#network" data-icon="shield">IP rules</a>
+      <a href="#system" data-icon="server">System</a>
+      <a href="#log" data-icon="history">Audit log</a>
+    </div>
+    <small>Personal</small>
+    <a href="#account" data-icon="user">My account</a>
+    <a href="#sessions" data-icon="screen">Sessions</a>
+  </nav>
+  <div class="profile"><span class="avatar"></span><div id="identity"></div><button id="logout" class="icon" aria-label="Sign out" title="Sign out" data-icon="exit"></button></div>
+</aside>
+<main class="content">
+  <button class="mobile" id="menu" data-icon="menu" aria-controls="sidebar" aria-expanded="false">Menu</button>
+  <div id="offline" role="status" hidden></div>
+  <header><div><h1>Recordings</h1><p id="subtitle"></p></div><div id="tools"></div></header>
+  <p id="notice" role="alert"></p>
+  <section id="archive">
+    <form class="toolbar" id="filters">
+      <label>Camera<select name="camera"><option value="">All cameras</option></select></label>
+      <label>Recording date<input type="date" name="date"></label>
+      <label>File type<select name="ext"><option value="">All formats</option></select></label>
+      <label>Search<input type="search" name="search" maxlength="100" placeholder="Camera or filename"></label>
+      <button class="primary" data-icon="search">Search</button><button type="reset" data-icon="reset" class="icon" title="Reset filters" aria-label="Reset filters"></button>
+    </form>
+    <div class="summary"><strong id="count"></strong><span id="sync"></span></div>
+    <div id="gallery"></div>
+    <div id="pagination"></div>
+  </section>
+  <section id="settings" hidden></section>
+  <noscript>Enable JavaScript to decrypt data and play recordings.</noscript>
+</main>
+<dialog id="editor" aria-labelledby="dialogTitle"></dialog>
+<dialog id="player" aria-labelledby="videoTitle">
+  <header><div><h2 id="videoTitle"></h2><p id="filename"></p></div><button class="icon" data-close data-icon="close" aria-label="Close"></button></header>
+  <video controls playsinline preload="metadata" controlslist="nodownload"></video>
+  <p id="playstatus" role="status"></p>
+  <div class="actions">
+    <button id="previous" data-icon="left">Previous</button><button id="next">Next</button>
+    <label class="check"><input type="checkbox" id="autoplay">Autoplay next</label>
+    <button id="convert">Compatibility mode</button>
+    <a id="download" class="button" download data-icon="down">Download</a>
+  </div>
+</dialog>
+</body></html>

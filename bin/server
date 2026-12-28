@@ -1,0 +1,25 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+require_relative '../lib/store'
+require_relative '../lib/web'
+
+File.umask(0o077)
+begin
+  store = NVR::Store.new
+  auth = NVR::Auth.new(store)
+  library = NVR::Library.new(store)
+  web = NVR::Web.new(store, auth, library)
+  auth.start(ENV.fetch('NVR_SOCKET', '/tmp/nvr/control.sock'))
+  library.start
+  server = WEBrick::HTTPServer.new(
+    BindAddress: '0.0.0.0', Port: 3000, MaxClients: 48, RequestTimeout: 10,
+    ServerSoftware: 'HTTP', AccessLog: [], Logger: WEBrick::Log.new($stderr, WEBrick::Log::FATAL)
+  )
+  server.mount_proc('/') { |req, res| web.call(req, res) }
+  %w[INT TERM].each { |signal| Signal.trap(signal) { web.shutdown; server.shutdown } }
+  server.start
+ensure
+  library&.stop
+  auth&.stop
+  store&.close
+end

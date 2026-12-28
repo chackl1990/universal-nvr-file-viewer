@@ -1,0 +1,43 @@
+# docker compose -f compose.yaml -f compose.http3.yaml up -d
+services:
+  app:
+    ports: !reset []
+    environment:
+      NVR_ORIGIN: "${NVR_ORIGIN:-https://localhost}"
+      NVR_TRUSTED_PROXY: "${NVR_PROXY_PREFIX:-172.30.254}.2"
+    networks:
+      viewer:
+        ipv4_address: "${NVR_PROXY_PREFIX:-172.30.254}.3"
+
+  caddy:
+    image: caddy:2-alpine
+    user: "10002:10002"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      NVR_ORIGIN: "${NVR_ORIGIN:-https://localhost}"
+      NO_PROXY: "app,localhost,127.0.0.1"
+    ports:
+      - "${NVR_BIND:-127.0.0.1}:${NVR_HTTPS_PORT:-443}:${NVR_HTTPS_PORT:-443}/tcp"
+      - "${NVR_BIND:-127.0.0.1}:${NVR_HTTPS_PORT:-443}:${NVR_HTTPS_PORT:-443}/udp"
+    networks:
+      viewer:
+        ipv4_address: "${NVR_PROXY_PREFIX:-172.30.254}.2"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+
+networks:
+  viewer:
+    ipam:
+      config:
+        - subnet: "${NVR_PROXY_PREFIX:-172.30.254}.0/28"
+
+volumes:
+  caddy_data:

@@ -1,0 +1,65 @@
+{
+	admin off
+	persist_config off
+	skip_install_trust
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2 h3
+		strict_sni_host on
+		max_header_size 16KiB
+		timeouts {
+			read_header 10s
+			read_body 30s
+			idle 90s
+		}
+	}
+}
+
+(viewer) {
+	header_up -Forwarded
+	header_up X-Real-IP {remote_host}
+	transport http {
+		versions 1.1
+		dial_timeout 5s
+	}
+}
+
+{$NVR_ORIGIN} {
+	tls internal
+	header {
+		-Server
+		-Via
+	}
+	request_body {
+		max_size 64KiB
+	}
+
+	@pages {
+		method GET
+		path / /setup /challenge /style.css /login.js /nacl-fast.min.js /channel.js /viewer.js /admin.js /worker.js /live.js /live
+	}
+	@api {
+		method POST
+		path /request
+		header Content-Type application/octet-stream
+	}
+
+	handle @pages {
+		# Forward WebSocket upgrades on /live without request buffering.
+		reverse_proxy app:3000 {
+			import viewer
+		}
+	}
+	handle @api {
+		reverse_proxy app:3000 {
+			import viewer
+			# Read through EOF even for a 65,536-byte request. This ensures an
+			# HTTP/1.1 Content-Length for Ruby if the QUIC client omitted it.
+			request_buffers 65537
+		}
+	}
+	# /ready remains available exclusively on the internal network.
+	handle {
+		respond 404
+	}
+}

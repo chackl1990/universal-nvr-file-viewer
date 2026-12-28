@@ -1,0 +1,37 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require_relative '../lib/store'
+File.umask(0o077)
+command, name = ARGV
+
+def backup(store)
+  name = "#{Time.now.utc.strftime('%Y%m%d-%H%M%S')}-#{SecureRandom.hex(4)}.enc"
+  store.backup(File.join('/backups', name))
+  puts "Verified backup #{name}"
+end
+
+begin
+  case command
+  when 'init'
+    NVR::Store.new(create: true).close
+    puts 'Installation initialized.'
+  when 'backup'
+    backup(NVR::Store.new)
+  when 'list'
+    puts Dir.children('/backups').grep(/\A(?:recovery-)?[\da-f-]+\.enc\z/).sort.reverse
+  when 'restore'
+    abort 'Enter a valid backup filename.' unless /\A(?:recovery-)?[\da-f-]+\.enc\z/.match?(name)
+    store = NVR::Store.new
+    backup(store)
+    abort 'Canceled.' unless $stdin.tty? && $stdout.tty?
+    print "Replace the current configuration with #{name}? Type YES to confirm › "
+    abort 'Canceled.' unless $stdin.gets&.chomp == 'YES'
+    store.restore(File.join('/backups', name))
+    puts 'Configuration restored.'
+  else
+    puts 'bin/maintenance init | backup | list | restore FILE'
+  end
+rescue StandardError => e
+  abort "Maintenance failed (#{e.class}). Stop the service and check the volumes, key, and installation."
+end

@@ -1,0 +1,12 @@
+*
+!lib
+!lib/**
+lib/storage/reader
+!public
+!public/**
+!bin
+!bin/**
+!test
+!test/**
+!LICENSE
+!docs/TweetNaCl.LICENSE

@@ -1,0 +1,7 @@
+/lib/storage/reader
+/data/
+/config/
+/backups/
+/keys/
+.env
+*.log

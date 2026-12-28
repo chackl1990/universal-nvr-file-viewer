@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Set up</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">
+  <script defer src="/nacl-fast.min.js"></script><script defer src="/channel.js"></script><script defer src="/live.js"></script><script defer src="/login.js"></script>
+</head>
+<body class="access">
+<main class="panel login">
+  <div class="seal"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v2"/></svg></div>
+  <h1>Create admin account</h1>
+  <form method="post">
+    <fieldset disabled>
+      <label>Setup token<input type="password" name="token" autocomplete="off" required></label>
+      <label>Username<input name="name" autocomplete="username" autocapitalize="off" required maxlength="64"></label>
+      <label>New password · at least 15 characters<input type="password" name="password" minlength="15" autocomplete="new-password" maxlength="256" required></label>
+      <label>Confirm password<input type="password" name="confirm" autocomplete="new-password" required></label>
+      <label>Time zone<input name="timezone" value="Europe/Vienna" required></label>
+      <button class="primary">Create account <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+    </fieldset>
+    <p role="alert">Enable JavaScript to sign in securely.</p>
+  </form>
+</main>
+</body></html>
