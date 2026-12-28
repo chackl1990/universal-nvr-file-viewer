@@ -7,7 +7,6 @@ require_relative '../lib/web'
 
 class ClientIPTest < Minitest::Test
   ClientIP = NVR::ClientIP
-  ORIGIN = 'https://10.0.0.10:3000'
   PROXIES = ' 192.0.2.10 , 192.0.2.32/28, 2001:db8:de::/48 '
   Request = Struct.new(:path, :peeraddr, :headers, :request_method, :body) do
     def [](name)
@@ -85,6 +84,20 @@ class ClientIPTest < Minitest::Test
     end
   end
 
+  def test_invalid_forwarded_addresses_never_return_a_blank_page_or_echo_headers
+    web = build_web(nil, nil)
+    _, err = capture_io do
+      ['invalid-value', '192.0.2.10'].each do |chain|
+        denied = send_request(web, request('/', '192.0.2.10', chain))
+        assert_equal 403, denied.status
+        assert_includes denied.body, 'NVR_TRUSTED_PROXIES'
+        refute_includes denied.body, chain
+      end
+    end
+    assert_includes err, 'Invalid client address'
+    refute_includes err, 'invalid-value'
+  end
+
   def test_invalid_network_or_chain_fails_closed
     %w[example.org 192.0.2.1:80 10.1.1.0/33 ::/129 0.0.0.0/0 ::/0 10.0.0.1, ::ffff:192.0.2.0/96].each do |bad|
       assert_raises(ArgumentError) { ClientIP.new('NVR_TRUSTED_PROXIES' => bad) }
@@ -104,6 +117,39 @@ class ClientIPTest < Minitest::Test
     end
     %w[0.0.0.0 100.64.0.1 172.15.255.255 172.32.0.1 169.254.1.1 :: fe80::1 2001:db8::1 ::ffff:192.0.2.1].each do |ip|
       refute @clients.setup_allowed?(ip), ip
+    end
+  end
+
+  def test_encrypted_posts_work_on_each_matching_https_host
+    logouts = 0
+    auth = Object.new
+    auth.define_singleton_method(:logout) { |_ticket| logouts += 1 }
+    web = build_web(nil, auth)
+    %w[viewer.example.test archive.example.test:8443].each do |host|
+      response = post(web, '203.0.113.8', 'logout', {}, host: host)
+      assert_equal 200, response.status
+      assert_includes response['set-cookie'], 'Max-Age=0'
+    end
+    direct = post(web, nil, 'logout', {}, host: '192.168.10.22:3000', peer: '192.168.10.31')
+    assert_equal 200, direct.status
+    assert_equal 3, logouts
+  end
+
+  def test_foreign_origins_never_reach_actions_or_websocket_upgrades
+    web = build_web(nil, nil)
+    host = 'viewer.example.test'
+    foreign = 'other.example.test'
+    forwarded = '203.0.113.8'
+    socket = request('/live', '192.0.2.10', forwarded)
+    socket.headers.merge!('host' => host, 'origin' => "https://#{host}", 'upgrade' => 'websocket',
+                          'connection' => 'Upgrade', 'sec-websocket-version' => '13',
+                          'sec-websocket-key' => Base64.strict_encode64(SecureRandom.random_bytes(16)))
+    assert_equal 101, send_request(web, socket).status
+    [nil, "http://#{host}", "https://#{host}:8443", "https://#{foreign}"].each do |origin|
+      response = post(web, forwarded, 'logout', {}, host: host, origin: origin, forwarded_host: foreign)
+      assert_equal 403, response.status
+      socket.headers.merge!('origin' => origin, 'x-forwarded-host' => foreign)
+      assert_equal 403, send_request(web, socket).status
     end
   end
 
@@ -140,14 +186,12 @@ class ClientIPTest < Minitest::Test
   private
 
   def build_web(store, auth)
-    origin = ENV.delete('NVR_ORIGIN')
     ClientIP.stub(:new, @clients) { NVR::Web.new(store, auth, nil) }
-  ensure
-    ENV['NVR_ORIGIN'] = origin
   end
 
   def request(path, peer, forwarded = nil, real = nil, socket: '127.0.0.1')
-    headers = { 'x-nvr-peer' => peer, 'x-nvr-forwarded' => forwarded, 'x-nvr-real' => real }
+    headers = { 'host' => 'viewer.example.test', 'x-nvr-peer' => peer,
+                'x-nvr-forwarded' => forwarded, 'x-nvr-real' => real }
     Request.new(path, [nil, nil, nil, socket], headers, 'GET')
   end
 
@@ -165,8 +209,11 @@ class ClientIPTest < Minitest::Test
     send_request(web, request('/setup', '192.0.2.10', forwarded))
   end
 
-  def post(web, forwarded, action, params)
-    req = request('/challenge', '192.0.2.10', forwarded)
+  def post(web, forwarded, action, params, host: 'viewer.example.test', origin: "https://#{host}",
+           peer: '192.0.2.10', forwarded_host: nil)
+    req = request('/challenge', peer, forwarded)
+    req.headers['host'] = host
+    req.headers['x-forwarded-host'] = forwarded_host if forwarded_host
     req.headers['x-request'] = '1'
     challenge = JSON.parse(send_request(web, req).body)
     key = RbNaCl::PrivateKey.generate
@@ -176,7 +223,7 @@ class ClientIPTest < Minitest::Test
     req.path = '/request'
     req.request_method = 'POST'
     req.body = key.public_key.to_bytes + nonce + box.encrypt(nonce, request_body)
-    req.headers.merge!('origin' => ORIGIN, 'content-type' => 'application/octet-stream',
+    req.headers.merge!('origin' => origin, 'content-type' => 'application/octet-stream',
                        'content-length' => req.body.bytesize.to_s)
     send_request(web, req)
   end

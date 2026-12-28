@@ -31,7 +31,6 @@ class StreamLinksTest < Minitest::Test
     @web.instance_variable_set(:@links, @links)
     @web.instance_variable_set(:@clients, NVR::ClientIP.new({}))
     @web.instance_variable_set(:@media, NVR::Media.new(nil))
-    @web.instance_variable_set(:@origin, 'https://viewer.test')
     @user = { 'download' => true, 'cameras' => [PARAMS['camera']] }
     user = @user
     auth = Object.new
@@ -51,8 +50,24 @@ class StreamLinksTest < Minitest::Test
 
   def get(path, headers = {}, ticket = 'session')
     response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
-    @web.call(Request.new(path, { 'x-nvr-peer' => IP, 'sec-fetch-site' => 'same-origin' }.merge(headers), ticket), response)
+    defaults = { 'host' => 'viewer.test', 'x-nvr-peer' => IP, 'sec-fetch-site' => 'same-origin' }
+    @web.call(Request.new(path, defaults.merge(headers), ticket), response)
     response
+  end
+
+  def test_stream_origin_is_optional_but_must_match_the_actual_https_host_when_supplied
+    path = issue
+    assert_equal 200, get(path).status
+    %w[viewer.test archive.example.test:8443 192.168.10.22:3000].each do |host|
+      assert_equal 200, get(path, 'host' => host, 'origin' => "https://#{host}").status
+    end
+    assert_equal 200, get(path, 'host' => 'VIEWER.test:443', 'origin' => 'https://viewer.test').status
+    assert_equal 200, get(path, 'host' => '[fd11::2]:8443', 'origin' => 'https://[fd11::2]:8443').status
+    assert_equal 403, get(path, 'origin' => 'http://viewer.test').status
+    assert_equal 403, get(path, 'origin' => 'https://viewer.test:8443').status
+    assert_equal 403, get(path, 'host' => nil, 'origin' => 'https://viewer.test').status
+    assert_equal 403, get(path, 'host' => 'viewer.test, other.test', 'origin' => 'https://viewer.test, other.test').status
+    assert_equal 403, get(path, 'x-forwarded-host' => 'other.test', 'origin' => 'https://other.test').status
   end
 
   def test_links_are_opaque_and_bound_to_the_same_session_and_client

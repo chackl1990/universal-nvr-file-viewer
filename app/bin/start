@@ -5,11 +5,11 @@ require_relative '../lib/endpoint'
 
 File.umask(0o077)
 endpoint = NVR::Endpoint.new
-ENV['NVR_ORIGIN'] = endpoint.origin
 landlock = '/app/bin/landlock'
 proxy_env = {
   'HOME' => '/tls', 'XDG_DATA_HOME' => '/tls', 'XDG_CONFIG_HOME' => '/tls/config',
-  'NVR_ORIGIN' => endpoint.origin, 'NVR_TLS_NAME' => endpoint.host,
+  'NVR_LISTENER' => endpoint.listener, 'NVR_TLS_NAME' => endpoint.host,
+  'NVR_PORT' => endpoint.port.to_s,
   'NVR_LANDLOCK' => ENV.fetch('NVR_LANDLOCK', 'required')
 }
 

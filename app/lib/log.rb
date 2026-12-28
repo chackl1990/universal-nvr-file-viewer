@@ -17,6 +17,7 @@ module NVR
       service_failed: 'Viewer service failed. Check the installation, configuration and permissions.',
       http_failure: 'HTTP server failure.',
       missing_client: 'HTTP 403. Missing forwarded client address. Check NVR_TRUSTED_PROXIES and the legacy NVR_TRUSTED_PROXY setting.',
+      invalid_client: 'HTTP 403. Invalid client address or no untrusted client in the proxy chain.',
       request_failed: 'Request failed.',
       scan_failed: 'Camera scan incomplete. Check the camera status in the administration panel.',
       cleanup_failed: 'Could not clean up the thumbnail cache.',

@@ -1,6 +1,7 @@
 {
 	admin off
 	default_sni {$NVR_TLS_NAME}
+	fallback_sni {$NVR_TLS_NAME}
 	persist_config off
 	skip_install_trust
 	auto_https disable_redirects
@@ -31,7 +32,9 @@
 	}
 }
 
-{$NVR_ORIGIN} {
+# The named addresses provision certificates for direct access and proxy
+# verification. The final address serves the same routes for every HTTP Host.
+{$NVR_LISTENER}, https://nvr.internal:{$NVR_PORT}, https://:{$NVR_PORT} {
 	tls internal
 	header {
 		-Server

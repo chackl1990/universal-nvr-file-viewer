@@ -14,4 +14,7 @@ client = Net::HTTP.new(endpoint.host, endpoint.port, nil)
 client.ipaddr = '127.0.0.1'
 client.use_ssl = true
 client.ca_file = '/tls/caddy/pki/authorities/local/root.crt'
-abort 'HTTPS is unavailable.' unless client.get('/').code == '200'
+page = client.get('/')
+unless page.code == '200' && page.content_type == 'text/html' && page.body.to_s.include?('<title>Sign in</title>')
+  abort 'HTTPS did not return the sign-in page. Check the configured hostname and listener.'
+end

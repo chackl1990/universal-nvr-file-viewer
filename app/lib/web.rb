@@ -25,7 +25,6 @@ module NVR
       @links = StreamLinks.new
       @operations = Operations.new
       @live = Live.new(auth, store, library)
-      @origin = ENV.fetch('NVR_ORIGIN', 'https://10.0.0.10:3000').delete_suffix('/')
       @clients = ClientIP.new
       @assets = (PUBLIC + PRIVATE + %w[login.html setup.html viewer.html]).to_h do |name|
         [name, File.binread(File.expand_path("../public/#{name}", __dir__))]
@@ -54,7 +53,7 @@ module NVR
       context = [ip, Digest::SHA256.hexdigest(ticket)]
       if req.request_method == 'GET'
         if req.path == '/live'
-          raise Channel::Rejected unless req['origin'] == @origin
+          raise Channel::Rejected unless same_origin?(req)
           @live.connect(req, res, ticket, ip)
         elsif req.path.start_with?('/stream/')
           native_stream(req, res, ticket, ip, context)
@@ -68,7 +67,7 @@ module NVR
         return
       end
       raise Channel::Rejected unless req.request_method == 'POST' && req.path == '/request' &&
-                                     req['origin'] == @origin && req['content-type'] == 'application/octet-stream' &&
+                                     same_origin?(req) && req['content-type'] == 'application/octet-stream' &&
                                      req['transfer-encoding'].nil? && req['content-length'].to_i.between?(73, 65_536)
       action, params, reply = @channel.open(context, req.body.to_s.b)
       res['Content-Type'] = 'application/octet-stream'
@@ -84,7 +83,12 @@ module NVR
       res.body = 'This connection is configured as a reverse proxy but supplied no client address. ' \
                  'For direct access, remove this computer and its network from the trusted proxy list.'
       LOG.warn(:missing_client)
-    rescue Channel::Rejected, ClientIP::Rejected
+    rescue ClientIP::Rejected
+      res.status = 403
+      res['Content-Type'] = 'text/plain; charset=utf-8'
+      res.body = 'Cannot identify the client. Check the forwarding headers and include only proxy addresses in NVR_TRUSTED_PROXIES.'
+      LOG.warn(:invalid_client)
+    rescue Channel::Rejected
       res.status = 403
       res.body = ''
     rescue Auth::SecondFactor => e
@@ -102,6 +106,21 @@ module NVR
     end
 
     private
+
+    # Caddy preserves the browser's Host, including any external port.
+    # Ignore Forwarded and X-Forwarded-Host, which clients can supply.
+    def same_origin?(req)
+      host = req['host'].to_s
+      origin = req['origin'].to_s
+      return false unless origin.start_with?('https://')
+
+      authority = origin.delete_prefix('https://')
+      return false unless [host, authority].all? do |value|
+        /\A(?:[a-zA-Z0-9._-]+|\[[a-fA-F0-9:]+\])(?::\d{1,5})?\z/.match?(value)
+      end
+
+      authority.delete_suffix(':443').casecmp?(host.delete_suffix(':443'))
+    end
 
     def asset(path, res, user)
       name = case path
@@ -135,7 +154,7 @@ module NVR
     end
 
     def native_stream(req, res, ticket, ip, context)
-      raise Channel::Rejected if req['origin'] && req['origin'] != @origin
+      raise Channel::Rejected if req['origin'] && !same_origin?(req)
       raise Channel::Rejected if req['sec-fetch-site'] && req['sec-fetch-site'] != 'same-origin'
       params = @links.resolve(req.path, context) or raise Channel::Rejected
       @media.native(res, params.merge('range' => req['range'].to_s)) { media_access(ticket, ip, params) }

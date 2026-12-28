@@ -1,6 +1,6 @@
 # Live connections and editing
 
-Each browser tab opens a WebSocket at `/live`. A reverse proxy must forward the WebSocket upgrade and preserve the original `Origin` header. The external address, including its scheme and port, must match `NVR_ORIGIN`. See [HTTPS and HTTP/3 with Caddy](http3.md).
+Each browser tab opens a WebSocket at `/live`. A reverse proxy must forward the WebSocket upgrade and preserve the browser's `Host` and `Origin` headers, including any external port. The viewer checks that the HTTPS origin matches the current request. See [HTTPS and HTTP/3 with Caddy](http3.md).
 
 ## Connection status and updates
 

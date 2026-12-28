@@ -30,7 +30,7 @@ This review covers all 91 Markdown notes in the supplied collection. The start p
 | Emergency updates | Apply security updates by switching to an externally verified image. There is no live patch service. |
 | Online status and sessions | Each [browser tab has a WebSocket connection](live.md) with ping and pong messages, session revocation, reconnection, and time-limited editor confirmations. |
 | OpenWrt with APK and LuCI | Outside the target platform. |
-| Optional hostname binding | The admin panel has no separate hostname switch. Write requests and WebSockets must match the configured browser origin. Caddy checks the public hostname. |
+| Optional hostname binding | The viewer accepts multiple hostnames without a list. A proxy can restrict the published names. Write requests and WebSockets must come from the HTTPS origin of the current request. |
 | Prometheus and VictoriaLogs | The System page shows selected operational data. External export is unavailable. |
 | Process isolation and extensions | One container runs Ruby, Caddy, the storage reader and FFmpeg with separate [Landlock profiles](landlock.md) under a shared UID. The app has no extension interface. |
 | REST API and token rotation | The encrypted browser interface is internal. It provides neither a public automation API nor long-lived API tokens. |
@@ -85,6 +85,7 @@ The results below describe the tested builds. Recheck bind mounts, ownership and
 - The earlier installation check used six private host directories. The current installer adds a seventh directory for optional logs. An attempted second installation stopped without replacing data. Migration from five named Docker volumes preserved the local CA, left all five volumes in place and created a verified backup. The migration tests cover incorrect keys, links, an active store, directory ownership and contents.
 - A Docker build from sources with execute bits removed restored the command-line scripts to mode `0755`. Invoking the setup tool through Ruby also worked on a script without execute permission. Chromium completed first setup, user creation, a password change and sign-in using ten-character passwords. Offline password recovery rejected nine characters and accepted ten.
 - Client IP tests covered multiple IPv4 and IPv6 proxy networks, spoofed headers, malformed chains and both setup requests. A valid setup token rejected from a public address remained usable from a private address.
+- A separate HTTPS proxy forwarded the browser hostname to the Docker viewer over HTTP/1.1 and verified its certificate using `nvr.internal`. Chromium completed setup, sign-in, a live WebSocket connection and sign-out. The Sessions page contained the forwarded test client IP. The proxy used the forwarding behavior of YouShallNotPass. The test did not run a YouShallNotPass installation.
 - With the target IP routed to an isolated local test container, `https://10.0.0.10:3000/setup` returned HTTP 200 over HTTP/3, HTTP/2 and HTTP/1.1 with the generated CA verified. The HTTP URL returned 308 to the HTTPS URL. Chromium exercised setup, sign-in, a synthetic local camera, local and UTC timestamps, a 640 × 360 JPEG, playback, conversion, administration and sign-out. Repeat network and certificate checks on the actual LAN.
 
 ## Earlier test results for the two-container deployment

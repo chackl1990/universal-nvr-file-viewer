@@ -88,7 +88,7 @@ These addresses are examples. Use the row that matches your server or substitute
 - **Optional DNS name.** Point the name at the Docker host and set `NVR_ORIGIN=https://camera.home.arpa:3000` using your own name and port. Keep `NVR_BIND` set to the host IP. Open `https://camera.home.arpa:3000/setup` using that name.
 - **Firewall.** Allow the selected port from the intended LAN over TCP for HTTPS and UDP for HTTP/3. Clients can fall back to HTTP/2 or HTTP/1.1 over TCP. Keep the service private.
 - **Direct clients.** Leave `NVR_TRUSTED_PROXIES=` empty. The bundled Caddy service requires no entry. Adding your PC or LAN here makes the app expect forwarding headers from ordinary browsers.
-- **Optional external proxy.** List only dedicated proxy addresses or CIDRs, for example `NVR_TRUSTED_PROXIES=192.168.1.5,172.16.8.0/28`. Check [trusted proxy requirements](docs/http3.md#trusted-reverse-proxies) before enabling this.
+- **External reverse proxy.** Leave `NVR_ORIGIN` unset for LAN IP access alongside the proxy. The viewer accepts any forwarded hostname. External port 443 can forward to HTTPS port 3000. Preserve the browser's `Host` and `Origin` and list only [trusted proxy addresses](docs/http3.md#trusted-reverse-proxies) in `NVR_TRUSTED_PROXIES`. Follow the [YouShallNotPass example](docs/http3.md#youshallnotpass) for certificate verification and WebSockets.
 
 ### 4. Install and start the viewer
 
@@ -188,6 +188,7 @@ Open the printed HTTPS address and sign in with your existing account. Caddy iss
 | Symptom | What to check |
 | --- | --- |
 | Cannot bind the address or port | Confirm `NVR_BIND` appears in `ip -brief address`. Check for a port conflict and allow the selected TCP and UDP port on the LAN. |
+| Blank page behind a proxy or a startup error about matching ports | Update the source, remove the proxy URL from `.env` and run `bash upgrade.sh`. Open the [proxy example](docs/http3.md#youshallnotpass) to check headers, TLS and client addresses. |
 | Both `/` and `/setup` return 403 | For direct access, clear `NVR_TRUSTED_PROXIES`, remove legacy `NVR_TRUSTED_PROXY` and check shell overrides. Run `docker compose up -d --force-recreate --wait app` to apply the change. See [Fix a 403 on both pages](docs/http3.md#fix-a-403-on-both-pages). |
 | Certificate warning | Check the exact hostname or IP, port, device clock and verified CA fingerprint. Resolve warnings before entering credentials. |
 | Token unavailable, invalid or expired | Check `docker compose ps`. Use the running app container and request a fresh token. Only the newest token works. After setup, use `/` to sign in or follow [local recovery](docs/auth.md). |
@@ -285,7 +286,7 @@ When available, the service worker handles playback over the encrypted message c
 | --- | --- | --- |
 | `NVR_BIND` | See [`.env.example`](.env.example) | [Docker host LAN address](#3-configure-the-lan-address) for TCP and UDP |
 | `NVR_PORT` | `3000` | HTTPS port on the host and in the container |
-| `NVR_ORIGIN` | `https://<NVR_BIND>:<NVR_PORT>` | Exact HTTPS origin, derived from the bind address and port unless explicitly set |
+| `NVR_ORIGIN` | `https://<NVR_BIND>:<NVR_PORT>` | Optional HTTPS URL without a path for the installation link and local certificate. Does not limit incoming hostnames or change the listener port. |
 | `NVR_TRUSTED_PROXIES` | Empty | Comma-separated [trusted proxy IPs or CIDRs](docs/http3.md#trusted-reverse-proxies), e.g. `192.168.1.5,172.16.8.0/28,fd42:20::/64` |
 | `NVR_LANDLOCK` | `required` | Require Landlock enforcement. Explicit `auto` permits operation without Landlock on unsupported kernels. |
 | `NVR_MAX_FILES` | `50000` | Maximum recordings indexed per camera, up to 64 cameras. Allow enough RAM for the index. |
