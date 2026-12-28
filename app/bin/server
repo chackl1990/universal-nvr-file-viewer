@@ -1,10 +1,12 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 require_relative '../lib/store'
+require_relative '../lib/log'
 require_relative '../lib/web'
 
 File.umask(0o077)
 begin
+  NVR::LOG.info(:starting)
   store = NVR::Store.new
   auth = NVR::Auth.new(store)
   library = NVR::Library.new(store)
@@ -13,11 +15,16 @@ begin
   library.start
   server = WEBrick::HTTPServer.new(
     BindAddress: '127.0.0.1', Port: 3100, MaxClients: 48, RequestTimeout: 10,
-    ServerSoftware: 'HTTP', AccessLog: [], Logger: WEBrick::Log.new($stderr, WEBrick::Log::FATAL)
+    ServerSoftware: 'HTTP', AccessLog: [], Logger: WEBrick::Log.new(NVR::LOG, WEBrick::Log::FATAL)
   )
   server.mount_proc('/') { |req, res| web.call(req, res) }
   %w[INT TERM].each { |signal| Signal.trap(signal) { web.shutdown; server.shutdown } }
+  NVR::LOG.info(:ready)
   server.start
+  NVR::LOG.info(:stopped)
+rescue StandardError => e
+  NVR::LOG.fatal(:service_failed, e)
+  exit 1
 ensure
   library&.stop
   auth&.stop

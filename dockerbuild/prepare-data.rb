@@ -13,7 +13,7 @@ module PrepareData
   extern 'int renameat2(int, const char*, int, const char*, unsigned int)'
 
   OWNER = 10_001
-  DIRS = %w[config keys cams tls backups state].freeze # Publish state last.
+  DIRS = %w[config keys cams tls backups logs state].freeze # Publish state last.
   FILES = { 'config' => %w[installation], 'keys' => %w[master], 'state' => %w[.lock state.enc] }.freeze
 
   def check(condition, message = 'Unsafe file, directory, or link in the data tree.')
@@ -67,8 +67,8 @@ module PrepareData
     end
   end
 
-  def verify(root)
-    DIRS.each do |name|
+  def verify(root, names = DIRS)
+    names.each do |name|
       path = File.join(root, name)
       directory(path) do |dir, base|
         stat = dir.stat
@@ -100,7 +100,7 @@ module PrepareData
         FILES['state'].each { |name| tree("#{old}/#{name}", "#{stage}/state/#{name}") }
         (DIRS - ['state']).each do |name|
           source = name == 'cams' ? "#{old}/cams" : "#{legacy}/#{name}"
-          if !File.exist?(source) && !File.symlink?(source) && %w[cams tls backups].include?(name)
+          if name == 'logs' || (!File.exist?(source) && !File.symlink?(source) && %w[cams tls backups].include?(name))
             prepare("#{stage}/#{name}")
           else
             tree(source, "#{stage}/#{name}")
@@ -131,8 +131,11 @@ module PrepareData
               'Installation requires an empty data directory.')
         DIRS.each { |name| prepare("#{root}/#{name}") }
       when 'upgrade'
-        check(names.sort == DIRS.sort, 'Upgrade requires a complete existing installation.')
-        verify(root)
+        # Validate the previous six-directory layout before adding the log directory.
+        prior = names.sort == (DIRS - ['logs']).sort
+        check(prior || names.sort == DIRS.sort, 'Upgrade requires a complete existing installation.')
+        verify(root, names)
+        prepare("#{root}/logs") if prior
       when 'migrate'
         check(names.empty?, 'Migration requires an empty data directory.')
         migrate(root, legacy)

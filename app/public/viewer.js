@@ -22,7 +22,7 @@ const paths = {
 const svg = key => '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + paths[key] + '"/></svg>';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const filters = $('#filters'), player = $('#player'), video = $('video'), editor = $('#editor');
-let state, route, generation = 0, currentClip = 0, worker;
+let state, route, generation = 0, currentClip = 0;
 const cameraName = id => state.cameras.find(c => c.id === id)?.name || '–';
 const dateTime = sec => sec == null ? 'Unknown date' : new Date(sec * 1000).toLocaleString('en-GB', {
   timeZone: state.user.timezone, day:'2-digit', month:'2-digit', year:'numeric',
@@ -67,31 +67,90 @@ function options(select, choices) {
   select.value = prior;
   if (select.selectedIndex < 0) select.selectedIndex = 0;
 }
-async function load(page=1, refresh=false) {
+const gallery = $('#gallery'), more = $('#more'), loadMore = $('#loadMore');
+let appliedFilters, loading = false, pageRequest;
+const dayOptions = {weekday:'long',day:'numeric',month:'long',year:'numeric'};
+const calendar = new Intl.DateTimeFormat('en-GB',{...dayOptions,timeZone:'UTC'});
+let dayFormat, timeFormat, dateTimer, today, yesterday;
+const near = new Set(), queued = new Set();
+let batch, batchTimer;
+const browsing = () => route === 'archive' && !document.hidden && !player.open && !editor.open;
+
+const pageObserver = new IntersectionObserver(entries => {
+  if (entries.some(entry => entry.isIntersecting) && browsing()) appendPage();
+}, {rootMargin:'450px 0px'});
+const previewObserver = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    if (isIntersecting && target.isConnected) {
+      near.add(target);
+      queuePreview(target);
+    } else {
+      near.delete(target);
+      queued.delete(target);
+    }
+  }
+}, {rootMargin:'600px 0px'});
+
+function clearArchive() {
+  pageObserver.disconnect();
+  previewObserver.disconnect();
+  clearTimeout(dateTimer);
+  batch?.abort();
+  near.clear();
+  queued.clear();
+  gallery.replaceChildren();
+  more.hidden = true;
+}
+
+async function load(refresh, data) {
   const version = ++generation;
-  const data = Object.fromEntries(new FormData(filters));
-  const result = await channel(refresh ? 'refresh' : 'list', {...data, page:String(page)});
-  if (generation !== version) return;
-  state = result;
-  const user = state.user;
-  $('#administration').hidden = user.role !== 'admin';
-  $('.avatar').textContent = user.name[0].toUpperCase();
-  $('#identity').innerHTML = esc(user.name) + '<small>' + (user.role === 'admin' ? 'Administrator' : 'Viewer') + '</small>';
-  const links = $$('nav a').filter(a => !a.closest('[hidden]'));
-  const current = links.find(a => a.hash === location.hash) || links[0];
-  links.forEach(a => a.removeAttribute('aria-current'));
-  current.setAttribute('aria-current','page');
-  route = current.hash.slice(1);
-  $('#archive').hidden = route !== 'archive';
-  $('#settings').hidden = route === 'archive';
-  if (route === 'archive') archive(version);
-  else await settings(version);
+  loading = true;
+  pageObserver.disconnect();
+  pageRequest = null;
+  try {
+    const result = await channel(refresh ? 'refresh' : 'list', {...data, page:'1'});
+    if (generation !== version) return;
+    const user = result.user;
+    $('#administration').hidden = user.role !== 'admin';
+    $('.avatar').textContent = user.name[0].toUpperCase();
+    $('#identity').innerHTML = esc(user.name) + '<small>' + (user.role === 'admin' ? 'Administrator' : 'Viewer') + '</small>';
+    const links = $$('nav a').filter(a => !a.closest('[hidden]'));
+    const current = links.find(a => a.hash === location.hash) || links[0];
+    links.forEach(a => a.removeAttribute('aria-current'));
+    current.setAttribute('aria-current','page');
+    const inArchive = current.hash === '#archive';
+    $('#archive').hidden = !inArchive;
+    $('#settings').hidden = inArchive;
+    appliedFilters = data;
+    if (inArchive) {
+      const same = route === 'archive' && result.snapshot === state.snapshot && state.items.length > 0;
+      route = 'archive';
+      if (same) {
+        result.page = state.page;
+        result.items = state.items;
+      }
+      archive(result, same);
+    } else {
+      clearArchive();
+      route = current.hash.slice(1);
+      state = result;
+      await settings(version);
+    }
+  } catch (e) {
+    if (generation === version) notice(e.message);
+  } finally {
+    if (generation === version) {
+      loading = false;
+      if (route === 'archive') updateMore();
+    }
+  }
 }
-function reload(page=1, refresh=false) {
+function reload(refresh=false, data=Object.fromEntries(new FormData(filters))) {
   notice();
-  return load(page,refresh).catch(e => notice(e.message));
+  return load(refresh, data);
 }
-function archive(version) {
+function archive(result, same=false) {
+  state = result;
   heading('Video archive · ' + state.user.timezone,button('Refresh','refresh','refresh'));
   const cams = state.cameras;
   options(filters.elements.camera, cams.map(c => [c.name,c.id]));
@@ -104,45 +163,197 @@ function archive(version) {
   if (failed.length) notice(failed.map(c => c.name + ' · ' + c.error).join(' / '));
   $('#sync').textContent = pending ? 'Scanning cameras…' : updated ? 'Last scan ' + dateTime(updated) : '';
   $('#count').textContent = state.total.toLocaleString('en-GB') + (state.total === 1 ? ' recording' : ' recordings');
-  $('#gallery').innerHTML = state.items.map((f,i) =>
-    '<button class="clip" data-item="' + i + '"><div class="preview"><span>Loading preview…</span><strong>' +
-    esc(f.ext.toUpperCase()) + '</strong><div class="play">' + svg('play') + '</div></div><div class="info"><div class="name">' +
-    svg('camera') + esc(cameraName(f.camera)) + '</div><div class="meta"><time>' + esc(dateTime(f.timestamp)) + '</time><span>' +
-    mb(f.size) + '</span></div></div></button>').join('');
+  if (same) {
+    updateDates();
+    retryPreviews(true);
+    return;
+  }
+  if (player.open) player.close();
+  const prior = new Map($$('#gallery .clip').map(node => [node.dataset.recording,node]));
+  clearArchive();
   if (!cams.length) {
     const canAdd = state.user.role === 'admin';
-    $('#gallery').innerHTML = empty('camera','No cameras available',canAdd ?
+    gallery.innerHTML = empty('camera','No cameras available',canAdd ?
       'Add a camera and connect it to its recording folder on an SMB or NFS share.' :
       'No cameras have been assigned to your account yet.',canAdd ? button('Add camera','camera_new','plus','primary') : '');
   } else if (!state.items.length) {
-    $('#gallery').innerHTML = empty('grid',pending ? 'Scanning the archive' : 'No recordings found',
+    gallery.innerHTML = empty('grid',pending ? 'Scanning the archive' : 'No recordings found',
       pending ? 'This page will update automatically.' : 'Check your filters and the camera status.');
+  } else {
+    const timeZone = state.user.timezone;
+    dayFormat = new Intl.DateTimeFormat('en-GB',{timeZone,year:'numeric',month:'numeric',day:'numeric'});
+    updateDates();
+    timeFormat = new Intl.DateTimeFormat('en-GB',{timeZone,hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    appendClips(0,prior);
   }
-  $('#pagination').innerHTML = state.pages > 1 ?
-    (state.page > 1 ? button('Back','back','left') : '') + 'Page ' + state.page + ' of ' + state.pages +
-    (state.page < state.pages ? button('Next','forward','right') : '') : '';
-  previews(version);
 }
-async function previews(version) {
-  const nodes = $$('.preview');
-  const pending = nodes.map((node,i) => [node,state.items[i]]);
-  let index = 0;
-  async function fetchNext() {
-    while (version === generation && index < pending.length) {
-      const [node,f] = pending[index++];
-      try {
-        const {jpeg,failed} = await channel('preview',{camera:f.camera,id:f.id});
-        if (jpeg) {
-          const image = new Image();
-          image.alt = '';
-          image.src = 'data:image/jpeg;base64,' + jpeg;
-          node.querySelector('span').replaceWith(image);
-        } else node.querySelector('span').textContent = failed ? 'No preview' : 'Generating preview…';
-      } catch { node.querySelector('span').textContent = 'Preview unavailable'; }
+
+// Use a UTC midnight as a calendar key for the account's day. Subtracting
+// 24 hours directly from the recording would be wrong on some DST changes.
+function calendarDay(ms) {
+  const values = Object.fromEntries(dayFormat.formatToParts(ms).map(p => [p.type,p.value]));
+  return Date.UTC(+values.year,+values.month - 1,+values.day);
+}
+function dayTitle(label) {
+  if (label === today) return label + ' (Today)';
+  if (label === yesterday) return label + ' (Yesterday)';
+  return label;
+}
+function updateDates() {
+  const now = Date.now();
+  const day = calendarDay(now);
+  const label = calendar.format(day);
+  if (today !== label) {
+    today = label;
+    yesterday = calendar.format(day - 86400000);
+    for (const section of gallery.querySelectorAll('.recording-day')) {
+      section.querySelector('h2').textContent = dayTitle(section.dataset.day);
     }
   }
-  await Promise.all([fetchNext(),fetchNext()]);
+  clearTimeout(dateTimer);
+  dateTimer = setTimeout(updateDates,60000 - now % 60000);
 }
+
+function appendClips(start, prior) {
+  let day = gallery.lastElementChild;
+  for (let i=start; i<state.items.length; i++) {
+    const f = state.items[i];
+    const label = f.timestamp == null ? 'Unknown date' : calendar.format(calendarDay(f.timestamp * 1000));
+    if (day?.dataset.day !== label) {
+      day = document.createElement('section');
+      day.className = 'recording-day';
+      day.dataset.day = label;
+      day.innerHTML = '<h2>' + esc(dayTitle(label)) + '</h2><div class="day-clips"></div>';
+      gallery.append(day);
+    }
+    const node = prior?.get(f.id) || document.createElement('button');
+    if (!node.dataset.recording) {
+      node.className = 'clip';
+      node.dataset.recording = f.id;
+      node.dataset.camera = f.camera;
+      node.innerHTML = '<div class="preview"><span>Loading preview…</span><strong>' +
+        esc(f.ext.toUpperCase()) + '</strong><div class="play">' + svg('play') + '</div></div><div class="info"><div class="name">' +
+        svg('camera') + esc(cameraName(f.camera)) + '</div><div class="meta"><time></time><span>' +
+        mb(f.size) + '</span></div></div>';
+    }
+    node.dataset.item = i;
+    node.querySelector('time').textContent = f.timestamp == null ? 'Unknown time' : timeFormat.format(f.timestamp * 1000);
+    node.querySelector('.preview span')?.removeAttribute('data-failed');
+    day.lastElementChild.append(node);
+    previewObserver.observe(node);
+  }
+}
+
+function updateMore(error) {
+  pageObserver.disconnect();
+  more.hidden = state.pages <= 1;
+  $('#progress').textContent = error || state.items.length.toLocaleString('en-GB') + ' of ' + state.total.toLocaleString('en-GB') + ' recordings';
+  loadMore.hidden = state.page >= state.pages;
+  loadMore.disabled = false;
+  loadMore.textContent = error ? 'Retry' : 'Load more';
+  if (!error && !loadMore.hidden && browsing()) pageObserver.observe(more);
+}
+
+function appendPage() {
+  if (pageRequest) return pageRequest;
+  if (loading || route !== 'archive' || state.page >= state.pages) return;
+  pageObserver.disconnect();
+  loadMore.disabled = true;
+  loadMore.textContent = 'Loading…';
+  const version = generation;
+  const page = state.page + 1;
+  const params = {...appliedFilters, page:String(page), snapshot:state.snapshot};
+  pageRequest = channel('list',params).then(result => {
+    if (version !== generation) return;
+    if (result.snapshot !== state.snapshot || result.page !== page) {
+      // The server returns a fresh first page when the index or access changes.
+      archive(result);
+      return false;
+    }
+    const start = state.items.length;
+    state.items.push(...result.items);
+    state.page = page;
+    appendClips(start);
+    return true;
+  }).catch(e => {
+    if (version !== generation) return;
+    if (player.open) $('#playstatus').textContent = e.message;
+    return e.message;
+  }).then(outcome => {
+    if (version !== generation) return false;
+    pageRequest = null;
+    updateMore(typeof outcome === 'string' ? outcome : '');
+    return outcome === true;
+  });
+  return pageRequest;
+}
+loadMore.onclick = appendPage;
+
+function queuePreview(node) {
+  if (!browsing() || !node.querySelector('.preview span:not([data-failed])')) return;
+  queued.add(node);
+  if (!batch && !batchTimer) batchTimer = setTimeout(fetchPreviews,40);
+}
+function retryPreviews(retryFailed=false) {
+  for (const node of near) {
+    if (retryFailed) node.querySelector('.preview span')?.removeAttribute('data-failed');
+    queuePreview(node);
+  }
+}
+async function fetchPreviews() {
+  batchTimer = null;
+  batch = new AbortController();
+  try {
+    while (queued.size && browsing()) {
+      const nodes = [...queued].slice(0,24);
+      nodes.forEach(node => queued.delete(node));
+      const params = Object.fromEntries(nodes.map(n => [n.dataset.recording,n.dataset.camera]));
+      try {
+        const {images,more} = await channel('previews',params,batch.signal);
+        if (batch.signal.aborted) break;
+        for (const node of nodes) {
+          const label = node.querySelector('.preview span');
+          const result = images[node.dataset.recording];
+          if (!label || !node.isConnected) continue;
+          if (!result && more && Object.keys(images).length) {
+            if (near.has(node)) queuePreview(node);
+            continue;
+          }
+          if (result?.jpeg) {
+            const image = new Image();
+            image.alt = '';
+            image.src = 'data:image/jpeg;base64,' + result.jpeg;
+            label.replaceWith(image);
+            previewObserver.unobserve(node);
+            near.delete(node);
+            queued.delete(node);
+          } else if (result?.failed || !result) {
+            label.textContent = 'No preview';
+            label.dataset.failed = 'true';
+            queued.delete(node);
+          } else label.textContent = 'Generating preview…';
+        }
+      } catch {
+        if (batch.signal.aborted) break;
+        for (const node of nodes) {
+          const label = node.querySelector('.preview span');
+          if (label) label.textContent = 'Preview unavailable';
+        }
+      }
+    }
+  } finally {
+    batch = null;
+    if (queued.size && browsing()) batchTimer = setTimeout(fetchPreviews,40);
+  }
+}
+window.addEventListener('preview-change',() => retryPreviews());
+function resumeArchive() {
+  if (!browsing() || loading) return;
+  retryPreviews();
+  if (!pageRequest) updateMore();
+}
+player.addEventListener('close', resumeArchive);
+editor.addEventListener('close', resumeArchive);
 filters.onsubmit = e => {e.preventDefault(); reload();};
 filters.onreset = () => setTimeout(() => reload(),0);
 filters.onchange = e => {if (e.target.type !== 'search') reload();};
@@ -152,39 +363,25 @@ $('#archive').onclick = e => {
 };
 $('#previous').onclick = () => play(currentClip - 1);
 $('#next').onclick = () => play(currentClip + 1);
-$('#convert').onclick = () => play(currentClip,true);
+$('#convert').onclick = () => play(currentClip,$('#convert').dataset.mode !== 'convert');
 video.onended = () => {if ($('#autoplay').checked && !$('#next').disabled) play(currentClip + 1);};
-video.onerror = () => {if (video.hasAttribute('src')) $('#playstatus').textContent = 'Playback failed. Check the source or try compatibility mode.';};
-player.onclose = () => {video.pause(); video.removeAttribute('src'); video.load();};
-async function play(i, convert=false) {
+player.onclose = () => playback.stop();
+async function play(i, convert) {
+  if (i === state.items.length && (!await appendPage() || !player.open || i !== currentClip + 1)) return;
   const f = state.items[i];
   if (!f) return;
   currentClip = i;
   $('#videoTitle').textContent = cameraName(f.camera) + ' · ' + dateTime(f.timestamp);
   $('#filename').textContent = f.name + ' · ' + mb(f.size);
   $('#previous').disabled = i === 0;
-  $('#next').disabled = i === state.items.length - 1;
-  $('#download').hidden = !state.user.download;
-  const path = '/' + f.camera + '/' + f.id;
-  $('#download').href = '/media/download' + path;
-  $('#download').download = f.name;
-  const transcode = convert || !['mp4','m4v','webm','mov'].includes(f.ext);
-  $('#convert').disabled = transcode;
-  $('#playstatus').textContent = transcode ? 'FFmpeg is converting this recording. Seeking is unavailable in this mode.' : '';
+  $('#next').disabled = i === state.items.length - 1 && state.page >= state.pages;
+  const camera = state.cameras.find(c => c.id === f.camera);
+  const transcode = convert ?? (camera?.playback === 'convert');
+  $('#convert').dataset.mode = transcode ? 'convert' : 'original';
+  $('#convert').textContent = transcode ? 'Play original' : 'Compatibility mode';
   if (!player.open) player.showModal();
-  try {
-    await worker;
-    if (!navigator.serviceWorker?.controller) throw Error('Playback requires an active service worker. Reload the page.');
-    video.src = '/media/' + (transcode ? 'convert' : 'play') + path;
-    await video.play();
-  } catch (e) {
-    if (e.name === 'NotAllowedError') {video.muted = true; video.play().catch(() => {});}
-    else if (e.name !== 'AbortError') $('#playstatus').textContent = e.message + ' · For codec errors, try compatibility mode.';
-  }
+  playback.start(f,transcode,state.user.download);
 }
 window.addEventListener('hashchange', () => {editor.close(); player.close(); reload();});
 window.addEventListener('pageshow', event => {if (event.persisted) location.reload();});
-document.addEventListener('DOMContentLoaded', () => {
-  if ('serviceWorker' in navigator) worker = navigator.serviceWorker.register('/worker.js').then(() => navigator.serviceWorker.ready).catch(() => null);
-  reload(1,true);
-});
+document.addEventListener('DOMContentLoaded', () => reload(true));

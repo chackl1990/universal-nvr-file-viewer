@@ -4,7 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NVR Viewer</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">
   <script defer src="/nacl-fast.min.js"></script><script defer src="/channel.js"></script><script defer src="/live.js"></script>
-  <script defer src="/viewer.js"></script><script defer src="/admin.js"></script>
+  <script defer src="/playback.js"></script><script defer src="/viewer.js"></script><script defer src="/admin.js"></script>
 </head>
 <body class="shell">
 <aside id="sidebar">
@@ -40,7 +40,10 @@
     </form>
     <div class="summary"><strong id="count"></strong><span id="sync"></span></div>
     <div id="gallery"></div>
-    <div id="pagination"></div>
+    <div id="more" hidden>
+      <span role="status" id="progress"></span>
+      <button type="button" id="loadMore">Load more</button>
+    </div>
   </section>
   <section id="settings" hidden></section>
   <noscript>Enable JavaScript to decrypt data and play recordings.</noscript>
@@ -54,7 +57,7 @@
     <button id="previous" data-icon="left">Previous</button><button id="next">Next</button>
     <label class="check"><input type="checkbox" id="autoplay">Autoplay next</label>
     <button id="convert">Compatibility mode</button>
-    <a id="download" class="button" download data-icon="down">Download</a>
+    <button id="download" type="button" hidden data-icon="down">Download original</button>
   </div>
 </dialog>
 </body></html>

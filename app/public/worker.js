@@ -16,6 +16,7 @@ async function stream(request, mode, camera, id) {
   const {result: meta, next, cancel} = await channel('media', {mode, camera, id, range}, request.signal);
   const headers = new Headers({'Content-Type': meta.mime || 'application/octet-stream', 'Cache-Control': 'no-store'});
   if (meta.status === 416) {
+    await cancel().catch(() => {});
     headers.set('Content-Range', 'bytes */' + meta.size);
     return new Response(null, {headers, status: 416});
   }
@@ -25,11 +26,22 @@ async function stream(request, mode, camera, id) {
     if (meta.status === 206) headers.set('Content-Range', 'bytes ' + meta.start + '-' + (meta.start + meta.length - 1) + '/' + meta.size);
   }
   if (mode === 'download') headers.set('Content-Disposition', 'attachment; filename="recording.' + meta.ext + '"');
+  let received = 0;
   const body = new ReadableStream({
     async pull(controller) {
-      const bytes = await next();
-      if (bytes.length) controller.enqueue(bytes);
-      else controller.close();
+      try {
+        const bytes = await next();
+        received += bytes.length;
+        if (mode !== 'convert' && (received > meta.length || (!bytes.length && received !== meta.length))) {
+          throw Error('Invalid recording length.');
+        }
+        if (bytes.length) controller.enqueue(bytes);
+        else if (received) controller.close();
+        else throw Error('Empty recording.');
+      } catch (error) {
+        await cancel().catch(() => {});
+        throw error;
+      }
     },
     cancel
   });

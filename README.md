@@ -2,7 +2,7 @@
 
 Browse and play recordings that network cameras save to a file server. This Ruby application reads SMB 2/3 and NFS 3 or 4.0 shares directly from Docker. **Access is read-only.** The native file reader needs no write permissions on the NAS, camera share mounts or privileged containers. Original recordings stay on the file server.
 
-Search the archive by filename and filter by camera, date or file type. Play recordings in sequence, seek within supported files and optionally let viewers download originals. FFmpeg converts MKV files and other recordings in compatibility mode to H.264/AAC. A fresh installation has no users, sample cameras or default password.
+Search the archive by filename and filter by camera, date or file type. Play recordings in sequence, seek within supported files and optionally let viewers download originals. Each camera defaults to original playback. You can enable FFmpeg conversion separately for cameras that need it. A fresh installation has no users, sample cameras or default password.
 
 ## Quick start on the LAN
 
@@ -12,7 +12,7 @@ One container includes Ruby, Caddy, FFmpeg and the read-only storage reader. Ope
 
 ### 1. Check the Docker host
 
-Use a Linux host with a stable private IP address, Docker Engine and Docker Compose **v2.24.4 or newer**. Install [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/) for your distribution if necessary. The host scripts require Bash and `flock` from `util-linux`. Use OpenSSL to verify the certificate. The browser needs JavaScript and service workers enabled.
+Use a Linux host with a stable private IP address, Docker Engine and Docker Compose **v2.24.4 or newer**. Install [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/) for your distribution if necessary. The host scripts require Bash and `flock` from `util-linux`. Use OpenSSL to verify the certificate. Use a modern browser with JavaScript enabled. Playback and downloads also work when service workers are unavailable.
 
 Run these commands on the Docker host using an account authorized to manage Docker.
 
@@ -166,7 +166,7 @@ Enter the token in **Setup token**, choose a username and an IANA time zone such
 ### 8. Connect and test a camera
 
 1. Open **Cameras → Add camera**. Choose SMB or NFS and give the camera a unique name.
-2. Enter the server, share or export, and relative folder separately. For example, use SMB server `nas.lan`, share `Cameras` and folder `Garden/North`. Supply the read-only credentials. For NFS, see [Storage access](docs/storage.md).
+2. Enter the server, share or export, and relative folder separately. For example, use SMB server `nas.lan`, share `Cameras` and folder `Garden/North`. Supply the read-only credentials. For NFS, see [Storage access](docs/storage.md) and [Synology DSM permissions](docs/storage.md#synology-dsm-and-nfs-permission-errors).
 3. For a recording such as `Garden/North/20261005/063606.mp4`, enter `%Y%m%d/%H%M%S` as the pattern and `mp4` as the extension. Select the camera’s clock and time zone.
 4. Select **Test connection and timestamp**. Verify that the sample file and time are correct, then select **Save**. The test itself leaves the settings unchanged.
 5. Open the archive, wait for the first scan, and play a recording. Confirm the date, thumbnail and playback. Repeat for each camera. Use [Cameras and time zones](#cameras-and-time-zones) for other filename layouts.
@@ -195,7 +195,9 @@ Open the printed HTTPS address and sign in with your existing account. Caddy iss
 | Installer or upgrade is already running | Wait for the other process to finish. Both scripts use `flock` to serialize changes. |
 | Installation stopped midway | Inspect the first error. If initialization completed, correct the startup issue and run `bash upgrade.sh` to validate and reuse that installation. If no state was created and the target is still empty, correct the error and retry the installer. Preserve partial data for diagnosis. |
 | Missing state or key | Verify the project directory, Docker context and matching `./data/state`, `./data/config` and `./data/keys`. Restore a consistent snapshot if needed. Never initialize over existing data. |
-| Data preparation fails | Check disk space, ownership and permissions. Keep the six private directories free of symbolic links, hard links and unrelated files. Avoid recursive permission changes. |
+| Data preparation fails | Check disk space, ownership and permissions. Keep the private directories free of symbolic links, hard links and unrelated files. Avoid recursive permission changes. |
+| Playback asks for an active service worker or the browser cannot find a download | Run the upgrade script, hard-reload the tab and verify the [local CA](#6-verify-and-trust-the-local-certificate). The current player can stream over authenticated HTTPS. Forward `/stream/*`, `/challenge` and `/request` to Caddy if using another proxy. Disable proxy caching for these routes. |
+| Playback fails for one camera | Check **Cameras → Edit → Playback**, try **Compatibility mode** in the player and review [Ruby service logs](docs/logging.md). |
 | No recordings or incorrect times | Check NAS permissions, protocol version, folder, extension list, filename pattern and time zone. Repeat **Test connection and timestamp**. |
 
 ## Upgrade an existing installation
@@ -223,13 +225,13 @@ docker compose ps
 docker compose exec -T app ruby /app/bin/healthcheck
 ```
 
-The script builds and checks the new image before stopping the old service. It checks the existing installation, creates and verifies an offline backup, then starts the new service and waits up to 180 seconds for it to become healthy. It refuses to stop a container using a different data path from the one selected for this upgrade.
+The script builds and checks the new image before stopping the old service. It adds the private `./data/logs` directory to installations that predate file logging. Run the script even when daily logging is disabled. It checks the existing installation, creates and verifies an offline backup, then starts the new service and waits up to 180 seconds for it to become healthy. It refuses to stop a container using a different data path from the one selected for this upgrade.
 
 **Migration from named volumes.** If the host data directory is empty, the script can migrate the previous project’s volumes. With the default project name these are `nvrviewer_data`, `nvrviewer_config`, `nvrviewer_keys`, `nvrviewer_tls` and `nvrviewer_backups`. The data, configuration and key volumes are required. The migration mounts the old volumes read-only, copies the files into a temporary directory on the host and verifies the installation before moving files into place. The old volumes remain intact. Allow enough space for the copied files and the backup. Keep the originals until you have verified the new deployment and its backups.
 
 ### 4. Verify or recover
 
-If the CA changed, verify and trust the new root. Sign in with an existing account and check the cameras, playback, permissions and active Landlock ABI. Verify that new thumbnails appear under `./data/cams`.
+Hard-reload open tabs once after upgrading to replace older player scripts. If the CA changed, verify and trust the new root. Sign in with an existing account and check the cameras, playback, permissions and active Landlock ABI. Verify that new thumbnails appear under `./data/cams`.
 
 If the upgrade stops, inspect the first error, `docker compose ps --all` and `docker compose logs --tail=100 app`.
 
@@ -258,14 +260,26 @@ For example, a viewer in `Europe/Vienna` sees `20261005/063606.mp4` at 06:36:06 
 
 ## Previews and playback
 
+**Recordings** lists videos from all selected cameras, newest first. Each heading uses your account’s calendar date. Today and yesterday have the suffixes **(Today)** and **(Yesterday)**. The viewer appends up to 24 recordings as you approach the bottom. You can also use **Load more**. A day that spans multiple batches keeps a single heading. Files without a recognized date appear last. [Live updates](docs/live.md) request only missing previews close to the visible area.
+
+Under **Cameras → Edit → Playback**, choose the default for each camera.
+
+- **Original stream (no conversion)** is the default for new and existing cameras, including MKV. The browser receives the original bytes with range support for seeking. Playback depends on the browser’s container and codec support. The viewer never starts a conversion based on the file extension or a playback failure.
+- **Compatibility mode (FFmpeg)** streams H.264 and optional AAC in fragmented MP4. Use this for cameras your browser cannot decode. The player buttons **Compatibility mode** and **Play original** switch only the current recording. Conversion supports one stream at a time for up to an hour without seeking. Changing the camera’s playback preference alone preserves existing JPEGs.
+
+The viewer reads video bytes directly from the read-only NAS share. It creates no video files in `/tmp` or `/data`, and the page never assembles a complete video in JavaScript. The reader, decoder and browser use streaming buffers. In the player, **Download original** saves the unchanged recording with its original filename, even during compatibility playback. The button requires download permission. The server allows four simultaneous transfers and verifies permissions for each block. Users with playback access can still capture the video they receive.
+
+When available, the service worker handles playback over the encrypted message channel. If it is unavailable, the player requests a session-bound HTTPS stream. Downloads always use this native browser mechanism. The temporary URL is valid only for the current session, IP, recording and operation. It expires after 90 seconds for starting a download or one hour for playback and seeking. If it expires, reopen the recording. Keep the HTTPS origin trusted. No file server path or NAS credential appears in the URL.
+
+### JPEG previews
+
 - Scans run at startup, after camera changes, when you open or refresh the archive, and every 30 minutes. The viewer combines repeat scans within 30 seconds. A single background worker prioritizes missing previews for visible recordings.
-- The app saves private JPEGs in `/data/cams/<camera-name>/previews/<recording-id>.jpg`. The longer edge is at most 640 pixels, typically 640 × 360 for 16:9 video. Smaller recordings keep their original resolution. A change to file size, modification time or camera configuration revision triggers a new preview. Completed scans remove stale previews.
+- The app saves private JPEGs in `/data/cams/<camera-name>/previews/<recording-id>.jpg`. The longer edge is at most 640 pixels, typically 640 × 360 for 16:9 video. Smaller recordings keep their original resolution. A change to file size, modification time or camera source settings triggers a new preview. Completed scans remove stale previews.
 - FFmpeg samples every 500 ms until it finds a decodable frame that is not black. If every sampled frame is black or unreadable, the cache stays empty and the next scan retries. See [Frame checks and limits](docs/thumbnail.md).
-- MP4 recordings with browser-supported codecs support seeking via byte ranges. For other codecs, choose **Compatibility mode**. Conversion is limited to one stream at a time and one hour per stream, with no seeking. The server allows four concurrent media transfers in total. Download permissions control export of originals. Viewers who can play a recording can still capture it.
 
 ## Administration and deployment
 
-[Accounts, TOTP, IP rules and recovery](docs/auth.md) · [WebSockets and edit locks](docs/live.md) · [HTTPS and HTTP/3](docs/http3.md) · [App-Base v22 review](docs/app-base.md)
+[Accounts, TOTP, IP rules and recovery](docs/auth.md) · [WebSockets and edit locks](docs/live.md) · [Ruby service logs](docs/logging.md) · [HTTPS and HTTP/3](docs/http3.md) · [App-Base v22 review](docs/app-base.md)
 
 | Variable in `.env` | Default | Purpose |
 | --- | --- | --- |
@@ -274,12 +288,13 @@ For example, a viewer in `Europe/Vienna` sees `20261005/063606.mp4` at 06:36:06 
 | `NVR_ORIGIN` | `https://<NVR_BIND>:<NVR_PORT>` | Exact HTTPS origin, derived from the bind address and port unless explicitly set |
 | `NVR_TRUSTED_PROXIES` | Empty | Comma-separated [trusted proxy IPs or CIDRs](docs/http3.md#trusted-reverse-proxies), e.g. `192.168.1.5,172.16.8.0/28,fd42:20::/64` |
 | `NVR_LANDLOCK` | `required` | Require Landlock enforcement. Explicit `auto` permits operation without Landlock on unsupported kernels. |
-| `NVR_TEMP_BYTES` | `536870912` | Maximum bytes per temporary video copy for conversion and preview generation with seeking |
 | `NVR_MAX_FILES` | `50000` | Maximum recordings indexed per camera, up to 64 cameras. Allow enough RAM for the index. |
 | `NVR_THUMBNAIL_TIMEOUT` | `300` | Seconds per FFmpeg preview run, from 1 to 3600 |
+| `NVR_LOG_LEVEL` | `info` | Minimum Ruby log severity, one of `debug`, `info`, `warn`, `error` or `fatal` |
+| `NVR_LOG_FILE` | `false` | Optionally write private daily UTC logs to `./data/logs` as well as the console |
 | `NVR_DAILY_WRITE_MIB` | `1024` | Daily process write volume in MiB that triggers a warning on the System page |
 
-Apply changes with `docker compose up -d --wait app`. Increase the Compose tmpfs allocation for larger temporary files. One conversion and one preview can run concurrently. Restrict the storage servers and camera network to trusted systems. The internal Ruby listener stays on container loopback. NaCl Box message encryption relies on trusted delivery of the scripts and public key.
+Apply changes with `docker compose up -d --wait app`. The old `NVR_TEMP_BYTES` setting can be removed from existing installations. One conversion and one preview can run concurrently. Restrict the storage servers and camera network to trusted systems. The internal Ruby listener stays on container loopback. NaCl Box message encryption relies on trusted delivery of the scripts and public key.
 
 ### Private data on the host
 
@@ -289,6 +304,7 @@ The service uses bind mounts under `./data` next to `compose.yaml`. Fresh instal
 | --- | --- | --- |
 | `./data/state` | `/data/state` | Encrypted application state and lock |
 | `./data/cams` | `/data/cams` | Per-camera JPEG previews |
+| `./data/logs` | `/data/logs` | Optional [daily Ruby logs](docs/logging.md) in plain text |
 | `./data/config` | `/config` | Installation marker |
 | `./data/keys` | `/keys` | Encryption key, read-only during normal operation |
 | `./data/tls` | `/tls` | Caddy certificates and private CA keys |
@@ -327,6 +343,8 @@ docker compose -f compose.yaml -f dockerbuild/compose.maintenance.yaml config --
 docker build -f dockerbuild/Dockerfile --target test -t nvrviewer:test .
 docker run --rm --tmpfs /tmp nvrviewer:test
 ```
+
+With Python Playwright and Chromium installed, run `python3 app/test/recordings_browser.py` for offline browser tests of infinite scroll, date labels and preview request counts. The browser tests simulate transport responses.
 
 The test image uses Minitest and synthetic FFmpeg recordings to check access control, recovery, file and network boundaries, WebSockets, timestamps and previews. See [Testing with network shares](docs/storage.md#testing-with-network-shares) for integration tests. This is a development build. The [App-Base review](docs/app-base.md) lists outstanding checks before production use.
 

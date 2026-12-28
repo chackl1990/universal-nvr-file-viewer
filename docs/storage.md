@@ -25,8 +25,21 @@ Select **Test connection and timestamp** before saving. The test reads one byte 
 ## Protocol requirements
 
 - **SMB 2 and 3** use TCP port 445. Leave both username and password blank for guest access if the server allows it. SMB 1 and automatic guest fallback for named accounts are disabled. Enforce encryption on the server if you need encrypted transport. Re-enter the password after changing the server, share, username or domain.
-- **NFS** uses AUTH_SYS. Both UID and GID default to 65534. The export must accept connections from the container’s address and source port. NFS 3 requires rpcbind, mountd and the NFS service. For NFS 4, specify the export path from the NFSv4 pseudo-root. The server must support NFS 4.0. This client does not support Kerberos. AUTH_SYS provides neither strong authentication nor transport encryption. Restrict exports to the intended hosts and enable `root_squash`. If the server requires privileged source ports, prefer SMB.
+- **NFS** uses AUTH_SYS. Both UID and GID default to 65534. The export must accept the client address and source port seen by the NAS. NFS 3 requires rpcbind, mountd and the NFS service. For NFS 4, specify the export path from the NFSv4 pseudo-root. The server must support NFS 4.0. This client does not support Kerberos. AUTH_SYS provides neither strong authentication nor transport encryption. Restrict exports to the intended hosts and enable `root_squash`. If the server requires privileged source ports, prefer SMB.
 - **Local storage** is available for tests only when `NVR_LOCAL_ROOT` explicitly points to an absolute directory. The reader skips symbolic links. Never use the system root as a test source.
+
+## Synology DSM and NFS permission errors
+
+With **AUTH_SYS** and **No mapping**, DSM checks the numeric IDs sent by the viewer. Leaving **UID** and **GID** blank sends `65534` for both. That identity may lack access even when DSM allows the client to mount the export. An explicit UID of `0` requests root privileges on the NAS. Even on a read-only export, this may expose recordings and other files that a dedicated reader cannot access. The viewer never retries with a more privileged identity.
+
+Set **Server** to the NAS address. Restrict the read-only NFS rule in DSM to the Docker host's IP as seen by the NAS. Enter the DSM export path in **Share / export** and the relative camera path in **Camera folder**. A working mount on a different Linux host can use different numeric IDs for the processes reading files.
+
+Choose one of these approaches. Both can be configured without SSH.
+
+- **NAS-side mapping.** Leave **Optional NFS user and group IDs** blank. In DSM, open **Control Panel → Shared Folder → Edit → NFS Permissions**. If guest access is appropriate for this export, set **Squash** to **Map all users to guest** for the viewer host only. Check the effective permissions of the mapped account in File Station. Keep guest sign-in disabled and avoid mapping to admin. Guest file permissions may also apply to other clients or services using the same account. For private recordings, prefer a dedicated reader if guest access would be too broad.
+- **Dedicated read-only account.** Use a non-root NAS account with permission to read the recordings. DSM Task Scheduler can run `id` once as that account. Enter its numeric UID and primary GID under **Optional NFS user and group IDs**. The viewer sends no supplementary groups.
+
+The effective account needs permission to traverse the parent folders, list and traverse camera and date folders, and read recordings. Check inherited permissions on existing files. Select **Test connection and timestamp** again. A full scan skips NFS subfolders that deny access and reports a warning. A denied camera folder prevents the scan.
 
 ## Operation and limits
 

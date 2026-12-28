@@ -56,6 +56,7 @@ const live = (() => {
         if (editor?.open) send({type:'confirm', id:message.id});
         else release();
       } else if (message.type === 'change' && editor) changed();
+      else if (message.type === 'previews' && editor) window.dispatchEvent(new Event('preview-change'));
     };
     socket.onclose = event => {
       if (socket !== ws) return;

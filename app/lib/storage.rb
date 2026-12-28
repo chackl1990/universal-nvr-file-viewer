@@ -8,6 +8,7 @@ module NVR
   # adapter exposes delete, rename, write or a remote URL to the browser.
   module Storage
     class Error < IOError; end
+    class IncompleteRead < Error; end
 
     MAX_OFFSET = (1 << 63) - 1
     CHUNK = 128 * 1024
@@ -93,7 +94,7 @@ module NVR
       def deliver(io, left)
         until left.zero?
           bytes = io.read([CHUNK, left].min)
-          raise Error, 'The recording is incomplete or no longer available.' unless bytes
+          raise IncompleteRead, 'The recording is incomplete or no longer available.' unless bytes
           left -= bytes.bytesize
           yield bytes
         end
@@ -102,6 +103,22 @@ module NVR
 
     class Remote < Source
       READER = File.expand_path('storage/reader', __dir__)
+      # Fixed exit codes from storage/reader.c. Do not copy NAS errors, paths
+      # or credentials into the camera status shared with viewers.
+      NFS_ERRORS = {
+        10 => 'Could not open the NFS export. Check the NAS address, NFS version and firewall.',
+        11 => 'The NAS rejected the NFS export. Check the export path and the allowed client IP.',
+        12 => 'NFS export not found. Check the export path for the selected NFS version.',
+        13 => 'NFS connected, but the folder could not be inspected or listed.',
+        14 => 'NFS connected, but folder access was denied. Check NAS user mapping and permissions to traverse and list folders.',
+        15 => 'NFS connected, but the camera folder was not found. Check the relative path and capitalization.',
+        16 => 'The NFS camera path must contain only directories. Symbolic links are not allowed.',
+        17 => 'Partial NFS scan. The NAS denied access to one or more subfolders.',
+        18 => 'NFS could not read the recording. Refresh the archive and check the file.',
+        19 => 'NFS can list the folder but denied access to the recording. Check file read permissions.',
+        20 => 'The NFS recording is no longer available. Refresh the archive.',
+        21 => 'NFS recordings must be regular files with a single link.'
+      }.freeze
 
       def each_file
         return enum_for(__method__) unless block_given?
@@ -145,12 +162,23 @@ module NVR
                      unsetenv_others: true, rlimit_core: 0, err: File::NULL) do |input, output, worker|
           input.binmode.write((configuration + args).join("\0") + "\0")
           input.close
-          yield output.binmode
+          # A failed open closes stdout without sending any bytes. Check the
+          # reader's status before reporting a short recording in that case.
+          incomplete = nil
+          begin
+            yield output.binmode
+          rescue IncompleteRead => e
+            incomplete = e
+          end
           status = worker.value
-          return if status.success?
           if status.termsig == Signal.list['ALRM']
             raise Error, 'The read operation on the share timed out.'
           end
+          if @camera['protocol'] == 'nfs' && (message = NFS_ERRORS[status.exitstatus])
+            raise Error, message
+          end
+          raise incomplete if incomplete
+          return if status.success?
           raise Error, 'Cannot read the share. Check the server, path, and permissions.'
         ensure
           # Never leave a blocked helper behind when the client disconnects.

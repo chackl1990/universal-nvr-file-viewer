@@ -43,7 +43,7 @@
 
 	@pages {
 		method GET
-		path / /setup /challenge /style.css /login.js /nacl-fast.min.js /channel.js /viewer.js /admin.js /worker.js /live.js /live
+		path / /setup /challenge /style.css /login.js /nacl-fast.min.js /channel.js /viewer.js /admin.js /playback.js /worker.js /live.js /live /stream/*
 	}
 	@api {
 		method POST

@@ -1,24 +1,28 @@
 # frozen_string_literal: true
 
 require 'webrick'
+require_relative 'log'
 require_relative 'client_ip'
 require_relative 'auth'
 require_relative 'channel'
 require_relative 'media'
+require_relative 'stream_links'
 require_relative 'operations'
 require_relative 'live'
 
 module NVR
   class Web
     PUBLIC = %w[style.css login.js live.js nacl-fast.min.js channel.js].freeze
-    PRIVATE = %w[viewer.js admin.js worker.js].freeze
+    PRIVATE = %w[viewer.js admin.js worker.js playback.js].freeze
     MANAGE = %w[user_save user_delete password totp_begin totp_enable totp_disable
                 revoke revoke_all rule_add rule_delete].freeze
+    PREVIEW_BATCH_BYTES = 1280 * 1024
 
     def initialize(store, auth, library)
       @store, @auth, @library = store, auth, library
       @channel = Channel.new
       @media = Media.new(library)
+      @links = StreamLinks.new
       @operations = Operations.new
       @live = Live.new(auth, store, library)
       @origin = ENV.fetch('NVR_ORIGIN', 'https://10.0.0.10:3000').delete_suffix('/')
@@ -52,6 +56,8 @@ module NVR
         if req.path == '/live'
           raise Channel::Rejected unless req['origin'] == @origin
           @live.connect(req, res, ticket, ip)
+        elsif req.path.start_with?('/stream/')
+          native_stream(req, res, ticket, ip, context)
         elsif req.path == '/challenge'
           raise Channel::Rejected unless req['x-request'] == '1'
           res['Content-Type'] = 'application/json'
@@ -67,11 +73,7 @@ module NVR
       action, params, reply = @channel.open(context, req.body.to_s.b)
       res['Content-Type'] = 'application/octet-stream'
       if action == 'media'
-        res.body = @media.stream(res, reply, params) do
-          user = @auth.current(ticket, ip) or raise Auth::Error, Auth::SESSION_EXPIRED
-          raise Auth::Error, Auth::FORBIDDEN if params['mode'] == 'download' && !user['download']
-          @library.lookup(user, params['camera'], params['id'])
-        end
+        res.body = @media.stream(res, reply, params) { media_access(ticket, ip, params) }
       else
         data = dispatch(action, params, ticket, ip, req, res)
         res.body = reply.json(data)
@@ -81,7 +83,7 @@ module NVR
       res['Content-Type'] = 'text/plain; charset=utf-8'
       res.body = 'This connection is configured as a reverse proxy but supplied no client address. ' \
                  'For direct access, remove this computer and its network from the trusted proxy list.'
-      warn 'HTTP 403: Missing forwarded client address. Check NVR_TRUSTED_PROXIES and the legacy NVR_TRUSTED_PROXY setting.'
+      LOG.warn(:missing_client)
     rescue Channel::Rejected, ClientIP::Rejected
       res.status = 403
       res.body = ''
@@ -94,7 +96,7 @@ module NVR
     rescue Auth::Error, Invalid => e
       res.body = reply.json(error: e.message, expired: e.message == Auth::SESSION_EXPIRED)
     rescue StandardError => e
-      warn "Request failed (#{e.class}, #{File.basename(e.backtrace.first)})"
+      LOG.error(:request_failed, e)
       res.status = 500
       res.body = ''
     end
@@ -125,6 +127,51 @@ module NVR
       res['Set-Cookie'] = value
     end
 
+    def media_access(ticket, ip, params)
+      user = @auth.current(ticket, ip) or raise Auth::Error, Auth::SESSION_EXPIRED
+      raise Invalid, 'Invalid media operation.' unless %w[play convert download].include?(params['mode'])
+      raise Auth::Error, Auth::FORBIDDEN if params['mode'] == 'download' && !user['download']
+      @library.lookup(user, params['camera'], params['id'])
+    end
+
+    def native_stream(req, res, ticket, ip, context)
+      raise Channel::Rejected if req['origin'] && req['origin'] != @origin
+      raise Channel::Rejected if req['sec-fetch-site'] && req['sec-fetch-site'] != 'same-origin'
+      params = @links.resolve(req.path, context) or raise Channel::Rejected
+      @media.native(res, params.merge('range' => req['range'].to_s)) { media_access(ticket, ip, params) }
+    rescue Auth::Error, Invalid
+      raise Channel::Rejected
+    end
+
+    def preview_payload(image)
+      { failed: image == :failed, jpeg: image.is_a?(String) ? Base64.strict_encode64(image) : nil }
+    end
+
+    def previews(params, user, ticket, ip)
+      unless params.is_a?(Hash) && params.size.between?(1, 24) && params.all? { |id, camera|
+        id.is_a?(String) && id.match?(/\A[0-9a-f]{64}\z/) && camera.is_a?(String) && camera.match?(/\A[0-9a-f]{24}\z/)
+      }
+        raise Invalid, 'Invalid preview request.'
+      end
+
+      # Authorize the entire request before reading or queuing any thumbnails.
+      files = params.map { |id, camera| [id, @library.lookup(user, camera, id).last] }
+      images = {}
+      bytes = 0
+      files.each do |id, file|
+        image = @library.preview(file)
+        images[id] = preview_payload(image)
+        bytes += image.bytesize if image.is_a?(String)
+        # One extra 512 KiB JPEG still leaves ample room in the 4 MiB encrypted frame.
+        break if bytes >= PREVIEW_BATCH_BYTES
+      end
+
+      current = @auth.current(ticket, ip)
+      raise Auth::Error, Auth::SESSION_EXPIRED unless current == user
+      images.each_key { |id| @library.lookup(current, params.fetch(id), id) }
+      { images: images, more: images.size < params.size }
+    end
+
     def dispatch(action, params, ticket, ip, req, res)
       case action
       when 'setup'
@@ -136,6 +183,9 @@ module NVR
         @auth.logout(ticket) unless ticket.empty?
         cookie(res, token)
         return {}
+      when 'stream_link'
+        media_access(ticket, ip, params)
+        return { url: @links.issue(ticket, ip, params) }
       when 'logout'
         @auth.logout(ticket)
         cookie(res, nil)
@@ -155,7 +205,9 @@ module NVR
         _, file = @library.lookup(user, params['camera'], params['id'])
         image = @library.preview(file)
         @library.lookup(@auth.current(ticket, ip), params['camera'], params['id'])
-        { failed: image == :failed, jpeg: image.is_a?(String) ? Base64.strict_encode64(image) : nil }
+        preview_payload(image)
+      when 'previews'
+        previews(params, user, ticket, ip)
       when 'lease'
         @live.reserve(ticket, ip, params)
       when 'overview'

@@ -27,6 +27,27 @@ static struct nfs_context *nfs;
 static char *host, *share, *user, *password, *domain;
 static char root[PATH_CAP];
 
+// Stable exit codes for Remote in storage.rb. libnfs returns negative errno
+// values. Its error strings can include private paths and must stay local.
+enum {
+    EXPORT_FAILED = 10, EXPORT_DENIED = 11, EXPORT_MISSING = 12,
+    FOLDER_FAILED = 13, FOLDER_DENIED = 14, FOLDER_MISSING = 15,
+    FOLDER_UNSAFE = 16, PARTIAL_LIST = 17,
+    FILE_FAILED = 18, FILE_DENIED = 19, FILE_MISSING = 20, FILE_UNSAFE = 21
+};
+static int partial_list;
+
+static int denied(int rc) {
+    return rc == -EACCES || rc == -EPERM;
+}
+
+static void check_nfs(int rc, int file) {
+    if (!rc) return;
+    if (denied(rc)) exit(file ? FILE_DENIED : FOLDER_DENIED);
+    if (rc == -ENOENT || rc == -ENOTDIR) exit(file ? FILE_MISSING : FOLDER_MISSING);
+    exit(file ? FILE_FAILED : FOLDER_FAILED);
+}
+
 // Configuration fields are NUL-delimited. Never print data from the server.
 static char *field(void) {
     char *value = NULL;
@@ -95,7 +116,10 @@ static void connect_share(void) {
         nfs_set_autoreconnect(nfs, 0);
         nfs_set_dircache(nfs, 0);
         nfs_set_timeout(nfs, 5000);
-        if (nfs_mount(nfs, host, share)) exit(3);
+        int rc = nfs_mount(nfs, host, share);
+        if (denied(rc)) exit(EXPORT_DENIED);
+        if (rc == -ENOENT || rc == -ENOTDIR) exit(EXPORT_MISSING);
+        if (rc) exit(EXPORT_FAILED);
         nfs_set_timeout(nfs, 30000);
         if (snprintf(root, PATH_CAP, "/%s", folder) >= PATH_CAP) exit(2);
     } else exit(2);
@@ -112,10 +136,10 @@ static void verify_nfs_path(char *path, int file) {
         char separator = *p;
         *p = 0;
         struct nfs_stat_64 st;
-        if (nfs_lstat64(nfs, path, &st)) exit(4);
+        check_nfs(nfs_lstat64(nfs, path, &st), file && !separator);
         if (!separator && file) {
-            if (!S_ISREG(st.nfs_mode) || st.nfs_nlink != 1) exit(4);
-        } else if (!S_ISDIR(st.nfs_mode)) exit(4);
+            if (!S_ISREG(st.nfs_mode) || st.nfs_nlink != 1) exit(FILE_UNSAFE);
+        } else if (!S_ISDIR(st.nfs_mode)) exit(FOLDER_UNSAFE);
         if (!separator) break;
         *p++ = separator;
     }
@@ -128,7 +152,16 @@ static void scan(const char *dir, int depth) {
     if (smb) {
         sd = smbc_getFunctionOpendir(smb)(smb, smb_url(dir));
         if (!sd) exit(4);
-    } else if (nfs_opendir(nfs, dir, &nd)) exit(4);
+    } else {
+        int rc = nfs_opendir(nfs, dir, &nd);
+        // Keep readable siblings, but signal a partial index so the caller
+        // reports the problem and does not prune previews after this scan.
+        if (depth > 0 && denied(rc)) {
+            partial_list = 1;
+            return;
+        }
+        check_nfs(rc, 0);
+    }
 
     for (;;) {
         const char *name;
@@ -184,9 +217,10 @@ static void stream(void) {
             smbc_getFunctionLseek(smb)(smb, sf, offset, SEEK_SET) != offset) exit(4);
     } else {
         verify_nfs_path(path, 1);
-        if (nfs_open(nfs, path, O_RDONLY | O_NOFOLLOW, &nf)) exit(4);
+        check_nfs(nfs_open(nfs, path, O_RDONLY | O_NOFOLLOW, &nf), 1);
         struct nfs_stat_64 st;
-        if (nfs_fstat64(nfs, nf, &st) || !S_ISREG(st.nfs_mode) || st.nfs_nlink != 1) exit(4);
+        check_nfs(nfs_fstat64(nfs, nf, &st), 1);
+        if (!S_ISREG(st.nfs_mode) || st.nfs_nlink != 1) exit(FILE_UNSAFE);
     }
     while (left > 0) {
         alarm(30);
@@ -194,6 +228,7 @@ static void stream(void) {
         size_t count = left < CHUNK ? left : CHUNK;
         ssize_t got = smb ? smbc_getFunctionRead(smb)(smb, sf, buffer, count)
                           : nfs_pread(nfs, nf, offset, count, buffer);
+        if (nfs && got < 0) check_nfs((int)got, 1);
         if (got <= 0 || fwrite(buffer, 1, got, stdout) != (size_t)got) exit(4);
         left -= got;
         offset += got;
@@ -218,5 +253,5 @@ int main(int argc, char **argv) {
     if (fflush(stdout)) return 4;
     if (smb) smbc_free_context(smb, 1);
     else nfs_destroy_context(nfs);
-    return 0;
+    return partial_list ? PARTIAL_LIST : 0;
 }

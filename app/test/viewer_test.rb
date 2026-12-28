@@ -92,6 +92,26 @@ class ViewerTest < Minitest::Test
     end
   end
 
+  def test_original_playback_is_default_and_switching_preserves_previews
+    state = { 'cameras' => {} }
+    camera = NVR::Cameras.configure(state, 'camera_save', @camera)
+    assert_equal 'original', camera['playback']
+    id = camera.fetch('id')
+    user = { 'role' => 'viewer', 'cameras' => [id], 'timezone' => 'UTC' }
+    @store.update { |s| s['cameras'] = state['cameras'] }
+    assert_equal 'original', @library.list(user, {})[:cameras].first['playback']
+    camera.delete('playback') # Legacy cameras have neither preference nor source revision.
+    camera.delete('source_rev')
+    edit = @camera.merge('id' => id, 'rev' => '1')
+    assert_raises(NVR::Invalid) { NVR::Cameras.configure(state, 'camera_save', edit.merge('playback' => 'auto')) }
+    converted = NVR::Cameras.configure(state, 'camera_save', edit.merge('playback' => 'convert'))
+    assert_equal [2, 1, 'convert'], converted.values_at('rev', 'source_rev', 'playback')
+    @store.update { |s| s['cameras'] = state['cameras'] }
+    assert_equal 'convert', @library.list(user, {})[:cameras].first['playback']
+    changed = NVR::Cameras.configure(state, 'camera_save', edit.merge('rev' => '2', 'folder' => 'other'))
+    assert_equal [3, 3, 'convert'], changed.values_at('rev', 'source_rev', 'playback')
+  end
+
   def test_background_index_acl_and_jpeg_previews
     path = File.join(@tmp, 'camera', '20261005', '063606.mp4')
     FileUtils.mkdir_p(File.dirname(path))
@@ -118,6 +138,8 @@ class ViewerTest < Minitest::Test
     File.binwrite(cache, 'corrupt')
     assert_nil @library.preview(file)
     Timeout.timeout(15) { sleep 0.05 until @library.generated == 2 }
+    assert_equal 1, @library.version
+    assert_equal 2, @library.preview_version
     assert_equal jpg, @library.preview(file)
     user['cameras'] = []
     assert_empty @library.list(user, {})[:items]
@@ -126,6 +148,20 @@ class ViewerTest < Minitest::Test
     @library.refresh(id, force: true)
     Timeout.timeout(5) { sleep 0.05 while File.exist?(cache) }
     assert_equal 0, @library.list(user.merge('role'=>'admin'), {})[:total]
+  end
+
+  def test_failed_preview_and_camera_deletion_have_separate_notifications
+    Dir.mkdir(File.join(@tmp, 'camera'))
+    File.binwrite(File.join(@tmp, 'camera', 'broken.mp4'), 'bad recording')
+    camera = @store.update { |s| NVR::Cameras.configure(s, 'camera_save', @camera) }
+    @library.start
+    Timeout.timeout(15) { sleep 0.05 until @library.preview_version.positive? }
+    assert_equal 0, @library.generated
+    assert_equal 1, @library.version
+    @store.update { |s| s['cameras'].delete(camera['id']) }
+    @library.refresh(camera['id'], force: true)
+    assert_equal 2, @library.version
+    assert_equal 1, @library.preview_version
   end
 
   def test_channel_binding_and_replay

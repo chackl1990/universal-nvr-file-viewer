@@ -160,6 +160,18 @@ module NVR
       Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
+    # Sample once per ping. A full listing refresh also covers new previews.
+    def notify(tab, version, previews)
+      current = @library.version
+      rendered = @library.preview_version
+      if tab.session && current != version
+        yield type: 'change'
+      elsif tab.session && rendered != previews
+        yield type: 'previews'
+      end
+      [current, rendered]
+    end
+
     # WEBrick writes the HTTP handshake. Discard the driver's equivalent
     # response before connecting it to the upgraded, non-blocking socket.
     class Wire
@@ -186,8 +198,9 @@ module NVR
       driver.start
       wire.output = socket
       send_event = ->(data) { driver.binary(JSON.generate(data.merge(v: 1))) }
-      send_event.call(type: 'hello', connection: tab.id, active: !!tab.session)
       version = @library.version
+      previews = @library.preview_version
+      send_event.call(type: 'hello', connection: tab.id, active: !!tab.session)
       deadline = clock
       next_check = deadline + CHECK
       pongs = 0
@@ -204,11 +217,7 @@ module NVR
             pongs = 0
             @lock.synchronize { tab.confirmed = true }
           end
-          current = @library.version
-          if tab.session && current != version
-            version = current
-            send_event.call(type: 'change')
-          end
+          version, previews = notify(tab, version, previews, &send_event)
           if tab.session && clock >= next_check
             message = probe(tab)
             send_event.call(message) if message

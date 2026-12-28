@@ -27,13 +27,20 @@ const channel = (() => {
     const reader = response.body.getReader();
     let buffer = new Uint8Array(0), seq = 0;
     async function take(size) {
-      while (buffer.length < size) {
-        const {done, value} = await reader.read();
-        if (done) throw Error('Transfer interrupted.');
-        buffer = join(buffer, value);
+      // Copy each fragment once, even when a batch of JPEGs spans many HTTP chunks.
+      const result = new Uint8Array(size);
+      let offset = 0;
+      while (offset < size) {
+        if (!buffer.length) {
+          const {done, value} = await reader.read();
+          if (done) throw Error('Transfer interrupted.');
+          buffer = value;
+        }
+        const count = Math.min(buffer.length, size - offset);
+        result.set(buffer.subarray(0,count),offset);
+        offset += count;
+        buffer = buffer.subarray(count);
       }
-      const result = buffer.subarray(0, size);
-      buffer = buffer.subarray(size);
       return result;
     }
     const number = bytes => new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0);

@@ -8,10 +8,11 @@ require_relative '../lib/live'
 
 class LiveTest < Minitest::Test
   class Fixture
-    attr_accessor :version, :valid
+    attr_accessor :version, :preview_version, :valid
 
     def initialize
       @version = 1
+      @preview_version = 0
       @valid = true
     end
 
@@ -68,6 +69,24 @@ class LiveTest < Minitest::Test
     @live.send(:receive, tab, answer)
     now = 45
     assert_raises(NVR::Auth::Error) { @live.check!('session', @params.merge(lease), 'camera') }
+  end
+
+  def test_change_notifications_coalesce_per_ping_and_require_a_session
+    tab = @live.send(:register, 'session', @ip)
+    guest = @live.send(:register, nil, @ip)
+    versions = [@fixture.version, @fixture.preview_version]
+    events = []
+    poll = -> { versions = @live.send(:notify, tab, *versions) { |event| events << event } }
+    @fixture.preview_version += 200
+    poll.call
+    poll.call
+    assert_equal [{ type: 'previews' }], events
+    @fixture.version += 1
+    @fixture.preview_version += 50
+    poll.call
+    poll.call
+    assert_equal [{ type: 'previews' }, { type: 'change' }], events
+    @live.send(:notify, guest, 0, 0) { flunk 'Unexpected guest notification' }
   end
 
   def test_real_upgrade_binary_message_and_ping

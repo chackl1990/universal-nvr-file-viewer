@@ -23,7 +23,7 @@ module NVR
         @baseline = writes
       end
       { ruby: RUBY_VERSION, ffmpeg: @ffmpeg, landlock: @landlock, started: @started,
-        generated: library.generated, limit: Library::MAX_TEMP,
+        generated: library.generated,
         writes: writes, warning: writes - @baseline >= @budget,
         rss: File.read('/proc/self/status')[/^VmRSS:\s+(\d+)/, 1].to_i * 1024 }
     end

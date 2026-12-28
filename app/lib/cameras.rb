@@ -89,11 +89,16 @@ module NVR
       end
       camera['clock'] = 'local' if camera['clock'].empty?
       camera['timezone'] = 'UTC' if camera['clock'] == 'utc'
+      camera['playback'] = params.fetch('playback', old&.fetch('playback', 'original') || 'original')
+      raise Invalid, 'Choose a playback mode.' unless %w[original convert].include?(camera['playback'])
       Filename.new(camera)
       Storage.validate!(camera)
       id = old ? old['id'] : SecureRandom.hex(12)
       raise Invalid, 'You can add up to 64 cameras.' if !old && cameras.length >= 64
-      cameras[id] = camera.merge('id' => id, 'rev' => old.to_h.fetch('rev', 0) + 1)
+      revision = old.to_h.fetch('rev', 0) + 1
+      # Keep the recording IDs and JPEGs when only the player preference changes.
+      source_revision = old && old.slice(*FIELDS) == camera.slice(*FIELDS) ? old.fetch('source_rev', old['rev']) : revision
+      cameras[id] = camera.merge('id' => id, 'rev' => revision, 'source_rev' => source_revision)
     rescue ArgumentError => error
       raise Invalid, error.message
     end

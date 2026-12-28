@@ -82,6 +82,47 @@ class StorageTest < Minitest::Test
       Storage.open(config) do |s|
         error = assert_raises(Storage::Error) { s.each_file.to_a }
         refute_match(/Storage reader is missing/, error.message)
+        assert_match(/NFS export|timed out/, error.message) if protocol == 'nfs'
+      end
+    end
+  end
+
+  def test_nfs_uses_explicit_ids_including_zero_and_never_promotes_blank_ids
+    config = { 'protocol' => 'nfs', 'host' => 'nas.lan', 'share' => '/videos', 'folder' => 'entrance' }
+    echo = [RbConfig.ruby, '-e', 'print "1\t1\t", STDIN.read.split("\0").last(3).join("-"), "\0"']
+    NVR::Sandbox.stub(:command, echo) do
+      [['', '', '3-65534-65534'], ['0', '0', '3-0-0'], ['1234', '2345', '3-1234-2345']].each do |uid, gid, expected|
+        Storage.open(config.merge('uid' => uid, 'gid' => gid)) do |source|
+          assert_equal [[expected, 1, 1]], source.each_file.to_a
+        end
+      end
+    end
+  end
+
+  def test_nfs_errors_distinguish_export_folder_and_recording
+    config = { 'protocol' => 'nfs', 'host' => 'nas.lan', 'share' => '/videos' }
+    Storage.open(config) do |source|
+      { 11 => /rejected the NFS export/, 14 => /folder access was denied/,
+        15 => /folder was not found/, 19 => /denied access to the recording/ }.each do |code, message|
+        NVR::Sandbox.stub(:command, [RbConfig.ruby, '-e', 'STDIN.read; exit ARGV.first.to_i', code.to_s]) do
+          error = assert_raises(Storage::Error) do
+            code == 19 ? source.read('video.mp4', 0, 1).to_a : source.each_file.to_a
+          end
+          assert_match message, error.message
+        end
+      end
+    end
+  end
+
+  def test_partial_nfs_scan_keeps_readable_files_and_warns
+    config = { 'protocol' => 'nfs', 'host' => 'nas.lan', 'share' => '/videos' }
+    partial = [RbConfig.ruby, '-e', 'STDIN.read; print "1\t2\tclip.mp4\0"; exit 17']
+    NVR::Sandbox.stub(:command, partial) do
+      Storage.open(config) do |source|
+        files = []
+        error = assert_raises(Storage::Error) { source.each_file { |name, *_| files << name } }
+        assert_equal ['clip.mp4'], files
+        assert_match(/Partial NFS scan/, error.message)
       end
     end
   end

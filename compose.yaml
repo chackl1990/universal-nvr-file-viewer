@@ -12,7 +12,7 @@ services:
     init: true
     pids_limit: 160
     tmpfs:
-      - /tmp:size=1152m,mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
+      - /tmp:size=64m,mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
     restart: unless-stopped
     ports:
       - "${NVR_BIND:-10.0.0.10}:${NVR_PORT:-3000}:${NVR_PORT:-3000}/tcp"
@@ -24,7 +24,8 @@ services:
       NVR_PORT: "${NVR_PORT:-3000}"
       NVR_TRUSTED_PROXIES: "${NVR_TRUSTED_PROXIES-${NVR_TRUSTED_PROXY:-}}"
       NVR_LANDLOCK: "${NVR_LANDLOCK:-required}"
-      NVR_TEMP_BYTES: "${NVR_TEMP_BYTES:-536870912}"
+      NVR_LOG_LEVEL: "${NVR_LOG_LEVEL:-info}"
+      NVR_LOG_FILE: "${NVR_LOG_FILE:-false}"
       NVR_MAX_FILES: "${NVR_MAX_FILES:-50000}"
       NVR_DAILY_WRITE_MIB: "${NVR_DAILY_WRITE_MIB:-1024}"
       NVR_THUMBNAIL_TIMEOUT: "${NVR_THUMBNAIL_TIMEOUT:-300}"
@@ -36,6 +37,10 @@ services:
       - type: bind
         source: ./data/cams
         target: /data/cams
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./data/logs
+        target: /data/logs
         bind: {create_host_path: false}
       - type: bind
         source: ./data/config

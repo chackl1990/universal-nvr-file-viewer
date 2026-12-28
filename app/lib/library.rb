@@ -1,23 +1,24 @@
 # frozen_string_literal: true
 
-require 'tmpdir'
 require 'timeout'
+require 'json'
 require_relative 'cameras'
+require_relative 'log'
 require_relative 'thumbnail'
+require_relative 'video_input'
 
 module NVR
   Recording = Struct.new(:id, :camera, :name, :rev, :path, :size, :ext, :timestamp, keyword_init: true)
-  Index = Struct.new(:rev, :files, :updated, :error, keyword_init: true)
+  Index = Struct.new(:rev, :files, :updated, :error, :fingerprint, keyword_init: true)
 
   class Library
     INTERVAL = 1800
     MAX_FILES = Integer(ENV.fetch('NVR_MAX_FILES', '50000'))
-    MAX_TEMP = Integer(ENV.fetch('NVR_TEMP_BYTES', '536870912'))
 
-    attr_reader :version, :generated
+    attr_reader :version, :preview_version, :generated
 
     def initialize(store)
-      @version = @generated = 0
+      @version = @preview_version = @generated = 0
       @store = store
       @cache = ENV.fetch('NVR_CAM_ROOT') { File.join(store.data, 'cams') }
       FileUtils.mkdir_p(@cache, mode: 0o700)
@@ -34,7 +35,7 @@ module NVR
     end
 
     def start
-      @threads = [Thread.new { scan_loop }, Thread.new { render_loop }]
+      @threads = [worker { scan_loop }, worker { render_loop }]
       refresh
     end
 
@@ -58,7 +59,9 @@ module NVR
     def refresh(id = nil, force: false)
       cameras = @store.read { |s| s['cameras'] }
       @mutex.synchronize do
-        [@indexes, @requests, @due, @batches, @failed].each do |hash|
+        removed = @indexes.reject! { |key, _| !cameras.key?(key) }
+        @version += 1 if removed || (force && id && !cameras.key?(id))
+        [@requests, @due, @batches, @failed].each do |hash|
           hash.delete_if { |key, _| !cameras.key?(key) }
         end
         cameras.each_key do |key|
@@ -103,32 +106,30 @@ module NVR
       query = params['search'].to_s.downcase[0, 100]
       selected = params['camera'].to_s
       ext = params['ext'].to_s
-      rows = []
+      versions = []
+      sources = []
       status = cameras.map do |camera|
         id = camera['id']
         index = indexes[id]
         index = nil unless index&.rev == camera['rev']
-        if index && (selected.empty? || selected == id)
-          index.files.each_value do |file|
-            next if !ext.empty? && file.ext != ext
-            next if from && !(file.timestamp && file.timestamp >= from && file.timestamp < to)
-            next unless query.empty? || file.path.downcase.include?(query) || camera['name'].downcase.include?(query)
-            rows << file
-          end
-        end
-        info = user['role'] == 'admin' ? camera.except('password') : camera.slice('id', 'name')
+        versions << [id, camera['rev'], index&.fingerprint]
+        sources << index if index && (selected.empty? || selected == id)
+        info = user['role'] == 'admin' ? camera.except('password') : camera.slice('id', 'name', 'playback')
         info.merge('count' => index&.files&.size, 'updated' => index&.updated,
                    'error' => index&.error, 'failed' => @mutex.synchronize { @failed[id]&.size || 0 })
       end
-      rows.sort_by! { |f| [-(f.timestamp || -1), f.id] }
+      scope = [versions.sort, user['role'], user['download'], user['timezone'], selected, query, ext, date]
+      snapshot = Digest::SHA256.hexdigest(JSON.generate(scope))
+      rows = sorted_rows(snapshot, sources, query, ext, from, to)
       page_size = 24
       pages = [(rows.size + page_size - 1) / page_size, 1].max
       page = params['page'].to_i.clamp(1, pages)
+      page = 1 if params.key?('snapshot') && params['snapshot'] != snapshot
       items = rows.slice((page - 1) * page_size, page_size).map do |file|
         { id: file.id, camera: file.camera, size: file.size, ext: file.ext,
           timestamp: file.timestamp, name: File.basename(file.path) }
       end
-      { cameras: status, total: rows.size, pages: pages, page: page, items: items }
+      { cameras: status, total: rows.size, pages: pages, page: page, items: items, snapshot: snapshot }
     rescue Date::Error, TZInfo::PeriodNotFound, TZInfo::AmbiguousTime
       raise Invalid, 'Invalid date.'
     end
@@ -162,18 +163,38 @@ module NVR
       nil
     end
 
-    def with_video(camera, file)
-      raise Invalid, 'The recording exceeds the temporary storage limit.' if file.size > MAX_TEMP
-      Dir.mktmpdir('clip-') do |dir|
-        path = File.join(dir, 'video')
-        File.open(path, 'wb', 0o600) do |out|
-          Storage.open(camera) { |s| s.read(file.path, 0, file.size) { |chunk| out.write(chunk) } }
-        end
-        yield path, dir
+    private
+
+    def worker
+      Thread.new do
+        yield
+      rescue StandardError => e
+        LOG.fatal(:worker_failed, e)
       end
     end
 
-    private
+    def sorted_rows(snapshot, sources, query, ext, from, to)
+      # Use only the server-computed scope as a key. Never trust a client snapshot for access.
+      cached = @mutex.synchronize { @lists&.fetch(snapshot, nil) }
+      return cached if cached
+
+      rows = []
+      sources.each do |index|
+        index.files.each_value do |file|
+          next if !ext.empty? && file.ext != ext
+          next if from && !(file.timestamp && file.timestamp >= from && file.timestamp < to)
+          next unless query.empty? || file.path.downcase.include?(query) || file.name.downcase.include?(query)
+          rows << file
+        end
+      end
+      rows.sort_by! { |f| [f.timestamp ? -f.timestamp : Float::INFINITY, f.id] }
+      @mutex.synchronize do
+        @lists ||= {}
+        @lists[snapshot] = rows.freeze
+        @lists.shift if @lists.size > 4
+      end
+      rows
+    end
 
     def clock
       Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -204,6 +225,7 @@ module NVR
         next unless camera
         @mutex.synchronize { @due[id] = clock + INTERVAL }
         index = discover(camera)
+        LOG.warn(:scan_failed) if index.error
         next unless @store.read { |s| s['cameras'].dig(id, 'rev') == camera['rev'] }
         @mutex.synchronize do
           @version += 1
@@ -221,22 +243,30 @@ module NVR
     end
 
     def discover(camera)
-      parser = Filename.new(camera)
       files = {}
+      parser = Filename.new(camera)
       Storage.open(camera) do |source|
         source.each_file do |path, size, mtime|
           next if size <= 0 || hidden?(path)
           ext, timestamp = parser.parse(path)
           next unless ext
           raise Invalid, 'File limit reached. Select a smaller camera folder or increase NVR_MAX_FILES.' if files.size >= MAX_FILES
-          id = Digest::SHA256.hexdigest([camera['id'], camera['rev'], path, size, mtime].join("\0"))
+          id = Digest::SHA256.hexdigest([camera['id'], camera.fetch('source_rev', camera['rev']), path, size, mtime].join("\0"))
           files[id] = Recording.new(id: id, camera: camera['id'], name: camera['name'], rev: camera['rev'], path: path,
                                     size: size, ext: ext, timestamp: timestamp)
         end
       end
-      Index.new(rev: camera['rev'], files: files, updated: Time.now.to_i)
+      build_index(camera, files)
     rescue Storage::Error, Invalid, ArgumentError => e
-      Index.new(rev: camera['rev'], files: files, error: e.message)
+      build_index(camera, files, e.message)
+    end
+
+    def build_index(camera, files, error = nil)
+      # Directory order and scan time can change without altering a single recording.
+      digest = Digest::SHA256.new
+      files.keys.sort.each { |id| digest.update(id) }
+      Index.new(rev: camera['rev'], files: files, fingerprint: digest.hexdigest,
+                updated: error ? nil : Time.now.to_i, error: error)
     end
 
     def prune(name, index)
@@ -244,7 +274,7 @@ module NVR
       return unless Dir.exist?(path)
       Dir.each_child(path) { |key| FileUtils.rm_f(File.join(path, key)) if /\A[0-9a-f]{64}\.jpg\z/.match?(key) && !index.files.key?(key[0, 64]) }
     rescue SystemCallError, Invalid
-      warn 'Could not clean up the thumbnail cache.'
+      LOG.warn(:cleanup_failed)
     end
 
     def next_file
@@ -281,7 +311,7 @@ module NVR
           success = false
         end
         @mutex.synchronize do
-          @version += 1
+          @preview_version += 1
           @generated += 1 if success
           @failed[file.camera][file.id] = true if !success && @failed[file.camera]
         end
@@ -289,14 +319,8 @@ module NVR
     end
 
     def render(camera, file, path)
-      success = if file.size > [4 * 1024**2, MAX_TEMP].min
-                  Thumbnail.from_stream(path) do |sink|
-                    Storage.open(camera) { |s| s.read(file.path, 0, file.size, &sink) }
-                  end
-                end
-      # MP4 with a trailing moov atom requires a seekable descriptor.
-      if !success && file.size <= MAX_TEMP
-        success = with_video(camera, file) { |input, _dir| Thumbnail.generate(input, path) }
+      success = Thumbnail.from_stream(path) do |sink|
+        VideoInput.each_chunk(camera, file, &sink)
       end
       return false unless success
       current = @store.read { |s| s['cameras'].dig(file.camera, 'rev') == file.rev }

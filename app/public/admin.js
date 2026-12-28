@@ -79,8 +79,7 @@ async function settings(version) {
       view.innerHTML = '<div class="cards">' + card('Runtime','<p>Ruby ' + esc(sys.ruby) + ' · ' + esc(sys.ffmpeg) +
         '</p><p>Started ' + dateTime(sys.started) + '</p>' +
         (sys.landlock ? tag('Landlock enabled · ABI ' + sys.landlock) : tag('Landlock unavailable · Running without isolation',true))) +
-        card('Previews','<p>Every 30 minutes · Sample interval 500 ms</p><p>' + sys.generated + ' generated since startup · Copy limit ' +
-        mb(sys.limit) + ' per recording</p>') + card('Storage','<p>Data written since startup · ' + mb(sys.writes) +
+        card('Previews','<p>Every 30 minutes · Sample interval 500 ms</p><p>' + sys.generated + ' generated since startup · Streaming from source</p>') + card('Storage','<p>Data written since startup · ' + mb(sys.writes) +
         '</p><p>Memory in use · ' + mb(sys.rss) + '</p>' + (sys.warning ? tag('Daily write budget exceeded',true) : '')) +
         card('Backups','<p>Use the local maintenance service to create and restore encrypted backups.</p>') +
         '</div>' + card('Database · Read-only view',pair(select('Collection','table',{cameras:'Cameras',users:'Accounts'},'cameras'),
@@ -123,16 +122,26 @@ function cameraForm(c,params) {
       'Only read access is required. Leave blank to keep the password for the same destination.') +
     (c.id ? check('Clear stored SMB password','clear_password') : '') + '</fieldset>' +
     '<fieldset id="nfs">' + select('NFS version','nfs_version',{'3':'NFSv3','4':'NFSv4'},c.nfs_version) +
-    pair(field('UID','uid',c.uid,'placeholder="65534"'),field('GID','gid',c.gid,'placeholder="65534"')) + '</fieldset><hr>' +
+    '<details' + ([c.uid,c.gid].some(id => String(id ?? '') !== '') ? ' open' : '') + '><summary>Optional NFS user and group IDs</summary>' +
+    '<small>Leave both fields blank for NAS-side user mapping. Each blank field sends 65534. The NAS must allow that identity to list folders and read recordings.</small>' +
+    pair(field('UID','uid',c.uid,'inputmode="numeric" placeholder="65534"'),field('GID','gid',c.gid,'inputmode="numeric" placeholder="65534"')) +
+    '<small id="nfsRoot" hidden>UID 0 requests root access on the NAS. Keep the export read-only and restricted to this host. Prefer a dedicated reader.</small>' +
+    '</details></fieldset><hr>' +
     field('Date and time pattern','format',c.format || '%Y%m%d/%H%M%S','required',
       'Year %Y, month %m, day %d, hour %H, minute %M, second %S. Match paths such as 20261005/063606 without the extension.') +
     field('File types','extensions',c.extensions || 'mp4,mkv','required','Separate extensions with commas.') +
+    select('Playback','playback',{original:'Original stream (no conversion)',convert:'Compatibility mode (FFmpeg)'},c.playback || 'original') +
+    '<p>Choose compatibility mode only if your browser cannot play this camera’s recordings. Download original always saves the unmodified file.</p>' +
     pair(select('Time in filename','clock',{local:'Local time',utc:'UTC'},c.clock || (c.timezone === 'UTC' ? 'utc':'local')),
       '<div id="camzone">' + timezone(c.clock === 'utc' ? state.user.timezone : c.timezone) + '</div>') +
     '<p>Timestamps and date filters use your account time zone (' + esc(state.user.timezone) + ').</p>' +
     '<hr>' + password + '<button type="button" id="probe">Test connection and timestamp</button>' +
     '<p role="status" id="probeStatus"></p>','camera_save','Save',params);
   const form = $('#editor form');
+  const uid = form.elements.uid;
+  const showRootWarning = () => { $('#nfsRoot').hidden = !/^0+$/.test(uid.value); };
+  uid.addEventListener('input',showRootWarning);
+  showRootWarning();
   $('#probe').onclick = async () => {
     if (!form.reportValidity()) return;
     const output = $('#probeStatus');
@@ -181,12 +190,7 @@ function userForm(u,params) {
 }
 async function action(key) {
   const [op,n] = key.split(':');
-  if (op === 'refresh') return reload(state.page,true);
-  if (op === 'back' || op === 'forward') {
-    await reload(state.page + (op === 'back' ? -1 : 1));
-    window.scrollTo(0,0);
-    return;
-  }
+  if (op === 'refresh') return reload(true);
   if (/^(user|camera)_/.test(op)) {
     const kind = op.split('_')[0];
     const obj = (kind === 'user' ? overview.users : state.cameras)[n] || {};
@@ -261,15 +265,21 @@ editor.addEventListener('submit',async e => {
     submit.disabled = false;
   }
 });
-let delayed;
+let delayed, changedWhileBusy = false;
+function checkForChanges() {
+  if (!changedWhileBusy || document.hidden || player.open || editor.open) return;
+  changedWhileBusy = false;
+  if (['archive','cameras'].includes(route)) reload(false,appliedFilters);
+}
 window.addEventListener('library-change',() => {
-  if (delayed || !['archive','cameras'].includes(route)) return;
-  delayed = setTimeout(() => {
-    delayed = null;
-    if (!player.open && !editor.open && !document.hidden) load(state.page).catch(e => notice(e.message));
-  },800);
+  changedWhileBusy = true;
+  if (!delayed) delayed = setTimeout(() => {delayed = null; checkForChanges();},800);
 });
-
+player.addEventListener('close',checkForChanges);
+editor.addEventListener('close',checkForChanges);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && state && !editor.open && !player.open) reload(state.page);
+  if (!document.hidden && state && !editor.open && !player.open) {
+    changedWhileBusy = false;
+    reload(false,appliedFilters);
+  }
 });

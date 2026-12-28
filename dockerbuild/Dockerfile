@@ -32,7 +32,7 @@ RUN --mount=type=secret,id=ca,mode=0444 \
 COPY --from=build /app/lib/storage/reader lib/storage/reader
 COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
 RUN groupadd -g 10001 viewer && useradd --no-create-home -u 10001 -g viewer -d /tmp viewer && \
-    install -d -o viewer -g viewer -m 700 /data /data/state /data/cams /config /keys /backups /tls
+    install -d -o viewer -g viewer -m 700 /data /data/state /data/cams /data/logs /config /keys /backups /tls
 ENV HOME=/tmp PATH="/app/bin:${PATH}"
 
 FROM scratch AS source

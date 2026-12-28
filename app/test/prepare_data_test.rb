@@ -36,7 +36,7 @@ class PrepareDataTest < Minitest::Test
   def test_install_only_prepares_empty_directories
     rejected('upgrade')
     prepare('install')
-    assert_equal %w[backups cams config keys state tls], Dir.children(@target).sort
+    assert_equal %w[backups cams config keys logs state tls], Dir.children(@target).sort
     Dir.each_child(@target) do |name|
       dir = File.stat("#{@target}/#{name}")
       assert_equal [10_001, 10_001, 0o700], [dir.uid, dir.gid, dir.mode & 0o777]
@@ -50,6 +50,7 @@ class PrepareDataTest < Minitest::Test
   def test_migration_preserves_the_original_and_all_data
     legacy
     prepare('migrate')
+    assert Dir.empty?("#{@target}/logs")
     prepare('upgrade')
     rejected('migrate')
     rejected('install')
@@ -59,6 +60,22 @@ class PrepareDataTest < Minitest::Test
       assert FileUtils.compare_file("#{@old}/#{source}", "#{@target}/#{file}"), file
       assert_equal 0o600, File.stat("#{@target}/#{file}").mode & 0o777
     end
+  end
+
+  def test_upgrade_adds_private_logs_to_existing_installations_only
+    legacy
+    prepare('migrate')
+    path = "#{@target}/logs"
+    Dir.rmdir(path)
+    prepare('upgrade')
+    stat = File.stat(path)
+    assert_equal [10_001, 10_001, 0o700], [stat.uid, stat.gid, stat.mode & 0o7777]
+    File.write("#{path}/existing.log", 'keep')
+    prepare('upgrade')
+    assert_equal 'keep', File.read("#{path}/existing.log")
+    File.rename(path, "#{@tmp}/outside")
+    File.symlink("#{@tmp}/outside", path)
+    rejected('upgrade')
   end
 
   def test_migration_rejects_an_invalid_key_before_promotion
