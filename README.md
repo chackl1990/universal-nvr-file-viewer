@@ -14,14 +14,11 @@ Search the archive by filename and filter by camera, date or file type. Play rec
 
 **AI assistance** — Developers used AI to help write and test the code, create the SVG diagram and capture the screenshots in Chromium. The screenshots show the actual viewer with simulated data and AI-generated camera images. They contain no private recordings.
 
-<details>
-<summary>How the viewer runs in one Docker container</summary>
+### Container architecture
 
 ![Caddy forwards HTTPS requests to Ruby. The native reader accesses the NAS, and FFmpeg handles previews and optional conversion.](docs/container.svg)
 
 Caddy and Ruby run as separate processes in the same container. Ruby keeps the recording index in memory and streams original files from the NAS. Only previews and application data persist under `./data` on the host. See [Landlock profiles](docs/landlock.md) and [read-only storage](docs/storage.md).
-
-</details>
 
 ## Quick start on the LAN
 
