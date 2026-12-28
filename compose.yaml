@@ -1,25 +1,25 @@
 name: nvrviewer
-x-common: &common
-  image: nvrviewer:local
-  build: .
-  user: "10001:10001"
-  read_only: true
-  cap_drop: [ALL]
-  security_opt: [no-new-privileges:true]
-  init: true
-  pids_limit: 96
-  tmpfs:
-    - /tmp:size=1152m,mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
-
 services:
   app:
-    <<: *common
+    image: nvrviewer:local
+    build: .
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    pids_limit: 160
+    tmpfs:
+      - /tmp:size=1152m,mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
     restart: unless-stopped
     ports:
-      - "${NVR_BIND:-127.0.0.1}:${NVR_PORT:-3000}:3000"
+      - "${NVR_BIND:-10.0.0.10}:${NVR_PORT:-3000}:${NVR_PORT:-3000}/tcp"
+      - "${NVR_BIND:-10.0.0.10}:${NVR_PORT:-3000}:${NVR_PORT:-3000}/udp"
     environment:
-      NVR_ORIGIN: "${NVR_ORIGIN:-http://localhost:3000}"
-      NVR_TRUSTED_PROXY: "${NVR_TRUSTED_PROXY:-}"
+      NVR_ORIGIN: "${NVR_ORIGIN:-https://${NVR_BIND:-10.0.0.10}:${NVR_PORT:-3000}}"
+      NVR_PORT: "${NVR_PORT:-3000}"
+      NVR_TRUSTED_PROXIES: "${NVR_TRUSTED_PROXIES:-${NVR_TRUSTED_PROXY:-}}"
+      NVR_LANDLOCK: "${NVR_LANDLOCK:-required}"
       NVR_TEMP_BYTES: "${NVR_TEMP_BYTES:-536870912}"
       NVR_MAX_FILES: "${NVR_MAX_FILES:-50000}"
       NVR_DAILY_WRITE_MIB: "${NVR_DAILY_WRITE_MIB:-1024}"
@@ -28,23 +28,16 @@ services:
       - data:/data
       - config:/config
       - keys:/keys:ro
+      - tls:/tls
     healthcheck:
-      test: ["CMD", "ruby", "-rsocket", "-e", "s=TCPSocket.new('127.0.0.1',3000); s.write(\"GET /ready HTTP/1.0\\r\\n\\r\\n\"); exit(s.gets.include?(' 200 '))"]
+      test: ["CMD", "ruby", "bin/healthcheck"]
       interval: 30s
+      start_period: 30s
+      start_interval: 3s
       timeout: 5s
       retries: 3
-  maintenance:
-    <<: *common
-    profiles: [tools]
-    network_mode: none
-    command: ["ruby", "bin/maintenance", "help"]
-    volumes:
-      - data:/data
-      - config:/config
-      - keys:/keys
-      - backups:/backups
 volumes:
   data:
   config:
   keys:
-  backups:
+  tls:

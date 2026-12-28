@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'library'
+require_relative 'sandbox'
 
 module NVR
   class Media
@@ -73,7 +74,7 @@ module NVR
                 -c:v libx264 -preset veryfast -pix_fmt yuv420p -g 48 -threads 2
                 -c:a aac -movflags frag_keyframe+empty_moov+default_base_moof -f mp4 pipe:1]
       File.open(path, 'rb') do |source|
-        IO.popen(args, 'rb', in: source, err: File::NULL, unsetenv_others: true, pgroup: true) do |pipe|
+        IO.popen(Sandbox.command('media', *args), 'rb', in: source, err: File::NULL, unsetenv_others: true, pgroup: true) do |pipe|
           while (bytes = pipe.read(65_536))
             yield bytes
           end

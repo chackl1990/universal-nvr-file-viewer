@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'open3'
+require_relative 'sandbox'
 
 module NVR
   # The viewer needs only recursive discovery and exact byte ranges. No
@@ -140,7 +141,7 @@ module NVR
 
       def run(operation, *args)
         # Keep child credentials out of argv, the environment, and logs.
-        Open3.popen2({ 'LANG' => 'C.UTF-8' }, READER, operation,
+        Open3.popen2(*Sandbox.command('reader', READER, operation),
                      unsetenv_others: true, rlimit_core: 0, err: File::NULL) do |input, output, worker|
           input.binmode.write((configuration + args).join("\0") + "\0")
           input.close
@@ -193,9 +194,10 @@ module NVR
       end
 
       def with_path(path)
-        file = File.open('/', File::RDONLY)
-        components = ENV.fetch('NVR_LOCAL_ROOT').delete_prefix('/').split('/') + path.split('/')
-        components.each do |name|
+        root = ENV.fetch('NVR_LOCAL_ROOT').delete_suffix('/')
+        raise Error, 'Invalid local test root.' unless File.realpath(root) == root
+        file = File.open(root, File::RDONLY | File::NOFOLLOW)
+        path.split('/').each do |name|
           parent = file
           file = child(parent, name)
           parent.close

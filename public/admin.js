@@ -77,7 +77,8 @@ async function settings(version) {
       heading('Status and diagnostics',button('Refresh','refresh','refresh'));
       const sys = data.system;
       view.innerHTML = '<div class="cards">' + card('Runtime','<p>Ruby ' + esc(sys.ruby) + ' · ' + esc(sys.ffmpeg) +
-        '</p><p>Started ' + dateTime(sys.started) + '</p>') +
+        '</p><p>Started ' + dateTime(sys.started) + '</p>' +
+        (sys.landlock ? tag('Landlock enabled · ABI ' + sys.landlock) : tag('Landlock unavailable · Running without isolation',true))) +
         card('Previews','<p>Every 30 minutes · Sample interval 500 ms</p><p>' + sys.generated + ' generated since startup · Copy limit ' +
         mb(sys.limit) + ' per recording</p>') + card('Storage','<p>Data written since startup · ' + mb(sys.writes) +
         '</p><p>Memory in use · ' + mb(sys.rss) + '</p>' + (sys.warning ? tag('Daily write budget exceeded',true) : '')) +

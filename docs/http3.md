@@ -1,63 +1,64 @@
-# HTTPS and HTTP/3 with Caddy
+# HTTPS and HTTP/3 on the private network
 
-The optional Caddy container handles TLS and QUIC for LAN access. It listens on port 443 over **both TCP and UDP**. Browsers can start with HTTP/2 or HTTP/1.1 over TCP. Caddy advertises HTTP/3 using `Alt-Svc`. If UDP is blocked, HTTPS remains available over TCP. [WebSocket connections](live.md) use the secure endpoint at `/live`.
+The default endpoint is **[https://10.0.0.10:3000/setup](https://10.0.0.10:3000/setup)**. A single container runs Caddy and Ruby under separate [Landlock profiles](landlock.md). Port 3000 accepts HTTP/3 over UDP and HTTP/2 or HTTP/1.1 over TCP. An HTTP request to the old setup URL receives a 308 redirect to HTTPS on the same port. Use the HTTPS URL directly when entering a setup token or signing in.
 
-## Choose the address
+## Address and ports
 
-Use Docker Compose v2 with support for `!reset`. This configuration was tested with Compose 2.40.3 and Caddy 2.11.9. Review the existing `.env` file in the project directory. By default, Caddy listens on `127.0.0.1:443` for `https://localhost`.
+The Docker host must own the address published by Compose. The defaults assume that this is `10.0.0.10`. Allow TCP **and** UDP on port 3000 only from the intended LAN or reverse proxies. Do not forward the service through an Internet router. Caddy advertises HTTP/3 via `Alt-Svc`. If UDP is blocked, browsers can continue over TCP.
 
-For a NAS, adapt the example below to your network. On each client, the DNS name must resolve to the selected IP address of the Docker host. Restrict firewall access to the intended network.
+To use another address, change `NVR_BIND` in the project’s `.env` file. Compose derives the HTTPS origin from the bind address and port unless you explicitly set `NVR_ORIGIN`. For example, a LAN server with a DNS name could use the following settings.
 
 ```dotenv
 NVR_BIND=192.168.10.20
-NVR_ORIGIN=https://camera.home.arpa
-NVR_HTTPS_PORT=443
+NVR_PORT=3000
+NVR_ORIGIN=https://camera.home.arpa:3000
 ```
 
-- If port 443 is busy or blocked, set both `NVR_HTTPS_PORT=8443` and `NVR_ORIGIN=https://camera.home.arpa:8443`. Allow TCP and UDP on the same port. Use the HTTPS URL directly because this profile has no HTTP redirect listener.
-- Set `NVR_ORIGIN` to the exact HTTPS origin used by the browser. Omit the path, trailing slash and explicit default port `:443`. Replace any previous HTTP value. The app checks the origin during sign-in and sets secure cookies.
-- If the Docker subnet `172.30.254.0/28` conflicts with an existing network, set `NVR_PROXY_PREFIX` to the first three octets of an unused private subnet. Caddy and the app use addresses ending in `.2` and `.3` respectively. Check for overlaps with NAS and camera networks as well.
+The DNS name must resolve to the server or its reverse proxy. Use one HTTPS origin without a path. The browser port must agree with `NVR_PORT`. Port 3100 is reserved for Ruby on container loopback. Only Caddy faces the LAN. For local testing, set `NVR_BIND=127.0.0.1` and use `https://127.0.0.1:3000`. Remove any stale `NVR_ORIGIN` first.
 
-## Start the services and trust the certificate
+Follow the [quick start](../README.md#quick-start-on-the-lan) for a new installation. For an existing installation, rebuild with `docker compose up -d --build app` after reviewing your address and Landlock settings. Caddy creates a local certificate authority and issues and renews the server certificate. The private key stays in the `tls` volume.
 
-Run all commands from the project directory. For this deployment, specify **both Compose files** in every command. This keeps the Ruby service’s port private. When switching an existing installation to Caddy, keep its project name and application volumes.
+## Trust the local CA
 
-```sh
-docker compose -f compose.yaml -f compose.http3.yaml config --quiet
-docker compose -f compose.yaml -f compose.http3.yaml build app
-# Run the next command only for a new installation with empty volumes.
-docker compose -f compose.yaml -f compose.http3.yaml run --rm maintenance ruby bin/maintenance init
-docker compose -f compose.yaml -f compose.http3.yaml up -d
-docker compose -f compose.yaml -f compose.http3.yaml ps
-```
-
-Caddy starts once the app passes its internal readiness check. Its local certificate authority (CA) issues and renews the server certificate automatically. No public ACME account is required.
-
-1. Copy the **public root certificate** to a new, protected location on the Docker host and display its fingerprint.
+1. On the Docker host, copy **only the public root certificate** to a new file and check its fingerprint.
 
    ```sh
-   docker compose -f compose.yaml -f compose.http3.yaml cp caddy:/data/caddy/pki/authorities/local/root.crt "$HOME/nvr-root.crt"
+   docker compose exec -T app cat /tls/caddy/pki/authorities/local/root.crt > "$HOME/nvr-root.crt"
    openssl x509 -in "$HOME/nvr-root.crt" -noout -fingerprint -sha256
    ```
 
-2. Transfer the certificate to the intended clients over a trusted channel. Compare its fingerprint on each client with the one on the Docker host. Add it to the browser or operating system’s trusted root certificates only on those devices. This CA can issue certificates for other hostnames, too. Keep private keys in the separate `caddy_data` Docker volume and restrict access to that volume. If you replace the CA, remove the old root certificate from the clients’ trust stores.
-3. Open the configured HTTPS address and verify that the browser shows no certificate warnings. For a new installation, open `/setup`, then run `docker compose -f compose.yaml -f compose.http3.yaml exec app ruby bin/appctl setup-token` in a private local terminal. Enter the token in the form to [create the first administrator account](auth.md#first-time-setup).
+2. Transfer the certificate through a trusted channel, compare its fingerprint with the Docker host, and import it into the browser or operating system trust store of each intended client. This CA can issue certificates for other names too. Protect the volume and restrict access to the Docker daemon. Remove obsolete roots from clients when you rotate the CA.
+3. Verify that the browser accepts the certificate without warnings. Open `/setup` from the LAN to [create the administrator](auth.md#first-time-setup). After setup use `/` to sign in.
 
-## Verify and troubleshoot
+## Trusted reverse proxies
 
-Check that `curl --version` lists `HTTP3`. Adjust the origin below to match your installation. The commands use the copied CA certificate, so you can run these checks before adding it to the system trust store.
+Leave `NVR_TRUSTED_PROXIES` empty for direct access. Additional proxies must use HTTPS to Caddy, trust its CA, preserve the configured host and browser origin, and support [WebSocket upgrades](live.md). Set the list to the **addresses of the proxies as seen by Caddy**, with commas between entries. Both individual addresses and CIDR ranges are supported.
+
+```dotenv
+NVR_TRUSTED_PROXIES=10.0.1.5,10.0.2.0/28,192.168.40.8/30,fd42:20::/64
+```
+
+- Trust only dedicated proxy addresses. A trusted peer can report the client's identity. Avoid trusting an entire client LAN, shared NAT gateway or Docker bridge. Keep container loopback out of the list because the local health check connects directly to Caddy without forwarding headers. The old singular `NVR_TRUSTED_PROXY` is accepted when the new setting is empty. Invalid values and all-address `/0` ranges prevent startup.
+- Caddy overwrites the internal peer headers. Ruby ignores forwarded addresses from untrusted peers. For trusted peers, the app reads `X-Forwarded-For` from right to left, skips trusted hops and uses the first untrusted IP. If the chain is absent, it checks `X-Real-IP`. A malformed chain or one that provides no untrusted client fails closed with HTTP 403.
+- The outermost trusted proxy must discard unverified client-supplied forwarding headers and set the real client IP. Subsequent proxies must append the verified peer. Check the addresses shown under **Sessions** from two devices before relying on IP rules. If container networking hides the client behind a private gateway, enforce access on the host firewall or a trusted upstream proxy.
+- Setup requires a loopback, RFC 1918 IPv4 or IPv6 unique local address. The same check applies when submitting the encrypted setup request. The one-time token is always required. Once installed, the setup page is unavailable.
+
+## Verification
+
+Run the following checks after exporting the public CA. The first command needs a curl build with HTTP/3 support.
 
 ```sh
-origin=https://localhost
+origin=https://10.0.0.10:3000
 curl --http3-only --cacert "$HOME/nvr-root.crt" -fsS -o /dev/null -w 'HTTP %{http_version} / %{response_code}\n' "$origin/"
 curl --http2 --cacert "$HOME/nvr-root.crt" -fsS -o /dev/null -D - "$origin/"
 curl --http1.1 --cacert "$HOME/nvr-root.crt" -fsS -o /dev/null -D - "$origin/"
+docker compose exec app ruby bin/healthcheck
 ```
 
-The first command should report `HTTP 3 / 200`. Both TCP requests should return status 200 and an `Alt-Svc` header advertising `h3=":443"` or your chosen port. If QUIC fails, check UDP access, the certificate chain and the exact hostname. Docker uses `/ready` internally. Caddy returns 404 for that path on the public listener.
+Expect HTTP 200 on all three protocols. The TCP responses should advertise `h3=":3000"` or the port you selected. The container health check verifies the internal Ruby workers and makes a separate HTTPS request with certificate verification. Public requests to `/ready` receive HTTP 404. Caddy limits API requests to 65,536 bytes and passes them to Ruby over HTTP/1.1. Streaming responses and WebSocket upgrades remain unbuffered.
 
-After editing the Caddyfile, recreate the proxy with `docker compose -f compose.yaml -f compose.http3.yaml up -d --force-recreate --no-deps caddy`. This disconnects existing clients.
+## Migrating from the two-container deployment
 
-The app accepts user requests only from the configured proxy IP. Caddy replaces `X-Real-IP` with the address of its immediate peer and removes incoming `Forwarded` headers. Rootless Docker or additional NAT may expose only the gateway IP to Caddy, so multiple devices can share the same IP limits. Verify the addresses recorded for two separate devices before adding IP exceptions. Use Caddy as the only reverse proxy in this configuration.
+Before updating, stop the old deployment using its existing Compose files. Preserve all volumes and keep the same Compose project name. The new `compose.yaml` replaces the optional HTTP/3 override. Remove obsolete port and proxy settings, including the previous Caddy container's trusted IP. The app reuses the data, configuration and key volumes. **Do not run initialization again.**
 
-Caddy communicates with Ruby over HTTP/1.1. Requests to `/request` are limited to 65,536 bytes. Caddy buffers the complete request so Ruby receives an accurate `Content-Length` even if the QUIC client omitted it. This buffering applies only to incoming API requests. Responses and WebSocket upgrades pass through independently. When adding new public routes, update the path list in the Caddyfile.
+The new `tls` volume creates a fresh local CA. The old `caddy_data` volume is left untouched. Distribute and verify the new root as described above, then remove the obsolete trust entry on the clients. The original NAS shares remain read-only.

@@ -1,11 +1,15 @@
 {
 	admin off
+	default_sni {$NVR_TLS_NAME}
 	persist_config off
 	skip_install_trust
 	auto_https disable_redirects
 	servers {
 		protocols h1 h2 h3
-		strict_sni_host on
+		listener_wrappers {
+			http_redirect
+			tls
+		}
 		max_header_size 16KiB
 		timeouts {
 			read_header 10s
@@ -17,7 +21,10 @@
 
 (viewer) {
 	header_up -Forwarded
-	header_up X-Real-IP {remote_host}
+	header_up X-Nvr-Peer {remote_host}
+	header_up X-Nvr-Forwarded {http.request.header.X-Forwarded-For}
+	header_up X-Nvr-Real {http.request.header.X-Real-IP}
+	header_up -X-Real-IP
 	transport http {
 		versions 1.1
 		dial_timeout 5s
@@ -46,12 +53,12 @@
 
 	handle @pages {
 		# Forward WebSocket upgrades on /live without request buffering.
-		reverse_proxy app:3000 {
+		reverse_proxy 127.0.0.1:3100 {
 			import viewer
 		}
 	}
 	handle @api {
-		reverse_proxy app:3000 {
+		reverse_proxy 127.0.0.1:3100 {
 			import viewer
 			# Read through EOF even for a 65,536-byte request. This ensures an
 			# HTTP/1.1 Content-Length for Ruby if the QUIC client omitted it.

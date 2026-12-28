@@ -20,10 +20,10 @@ This review covers all 91 Markdown notes in the supplied collection. The start p
 | Safe code loading | The service has no script console, code upload, or dynamic code loader. Deploy updates through the container image. |
 | Data viewer and editor | The **System** page offers a searchable, read-only view of permitted camera and account metadata. Passwords, verifiers, TOTP secrets, and session credentials remain hidden. Editing opens the appropriate form. There is no SQL editor or unrestricted filesystem access. |
 | Docker and platforms | Linux Compose runs the service under a restricted UID with Linux capabilities dropped, a read-only container filesystem, and tmpfs. The runtime has been tested on x86-64. ARM, Synology Container Manager, and other platforms still need validation. |
-| Docker directories and backup protection | The image contains the code under `/app`. The deployment uses named volumes for `/data`, `/config`, `/keys`, and `/backups`, a departure from the four host bind mounts in the guidelines. The web service mounts `/keys` read-only. Only the isolated maintenance service mounts the backup volume. |
+| Docker directories and backup protection | The image contains the code under `/app`. The deployment uses named volumes for `/data`, `/config`, `/keys`, `/tls`, and `/backups`, a departure from the four host bind mounts in the guidelines. The web service mounts `/keys` read-only. Only the offline maintenance override mounts the backup volume. |
 | External connections | Short-lived processes read directly from the file server with connection and read timeouts. The connection test reads one byte from a sample file, checks the filename pattern, and shows the recording time in the account's time zone. See [storage access](storage.md). |
 | IP blocklists | The viewer supports local IP and CIDR rules and automatic sign-in blocks. It does not download external blocklists. A block can affect multiple devices behind NAT. |
-| Platform-specific installation packages | The Dockerfile provides test and runtime targets. The base Compose configuration has an optional HTTPS extension. The ZIP archive contains source code for a local build. No signed binary package is available. |
+| Platform-specific installation packages | The Dockerfile provides test and runtime targets. The default Compose service includes Caddy and HTTPS. An offline override runs maintenance commands from the same image. The ZIP archive contains source code for a local build. No signed binary package is available. |
 | Logging and forwarding | A bounded, encrypted audit log records account, camera, and access events. Sanitized errors go to stderr. Comprehensive HTTP access logs with correlation IDs, external tamper protection, and log forwarding are unavailable. |
 | Local emergency access | The local maintenance tool requires exclusive access and confirmation and creates a backup. Unauthenticated users cannot reset an account over HTTP. See the [recovery guide](auth.md). |
 | VictoriaMetrics history | The System page shows current process metrics. It does not retain historical time series. |
@@ -32,7 +32,7 @@ This review covers all 91 Markdown notes in the supplied collection. The start p
 | OpenWrt with APK and LuCI | Outside the target platform. |
 | Optional hostname binding | The admin panel has no separate hostname switch. Write requests and WebSockets must match the configured browser origin. Caddy checks the public hostname. |
 | Prometheus and VictoriaLogs | The System page shows selected operational data. External export is unavailable. |
-| Process isolation and extensions | File access and FFmpeg run in child processes. They share the application's operating system account. The app has no extension interface. |
+| Process isolation and extensions | One container runs Ruby, Caddy, the storage reader and FFmpeg with separate [Landlock profiles](landlock.md) under a shared UID. The app has no extension interface. |
 | REST API and token rotation | The encrypted browser interface is internal. It provides neither a public automation API nor long-lived API tokens. |
 | Release signing | No release has been published and no production signing keys were used. An independent comparison build and signature verification remain outstanding. |
 | Single-file Ruby distribution | The image contains multiple Ruby modules and a native helper. Single-file distribution does not apply. |
@@ -41,7 +41,7 @@ This review covers all 91 Markdown notes in the supplied collection. The start p
 | Update acceptance | A separate test build and documented checks are available. The project lacks a fully automated release and rollback process. |
 | Update screen and restarts | The System page shows runtime information. Operators restart and update containers outside the browser. The service has no access to the Docker socket. |
 | WebSockets and control messages | The service limits connection counts and exchanges versioned binary control events. Remote device control is unavailable. Application data travels through a separate encrypted message channel. |
-| Web server and reverse proxy | WEBrick runs the private Ruby service. Optional Caddy support covers HTTP/3, HTTP/2, HTTP/1.1, WebSockets, approved routes, request limits, and a fixed proxy peer. See [HTTPS and HTTP/3](http3.md). |
+| Web server and reverse proxy | Caddy terminates HTTPS on TCP and UDP port 3000 and forwards approved routes to WEBrick on loopback. HTTP/3, HTTP/2, HTTP/1.1, WebSockets, request limits and multiple trusted proxy networks are supported. See [HTTPS and HTTP/3](http3.md). |
 | Scheduling and watchdogs | Event-driven threads use monotonic deadlines. Compose restarts the service after process exit according to its restart policy. There is no independent job watchdog or scheduling interface. |
 | Certificate import and revocation | TLS terminates at the proxy. The Ruby app holds no TLS key and has no certificate management interface. |
 | Certificates and ACME | Caddy uses a private certificate authority for LAN deployments. Clients must trust the verified root CA. No automated public ACME deployment has been validated. |
@@ -68,7 +68,15 @@ The viewer applies the relevant examples for record creation and uploads, permis
 | Tables and live views | The archive supports filters and shows 24 results per page, newest first. Column sorting is unavailable in some administrative lists. |
 | Tabler controls | The original visual design takes priority. The app uses native form controls, cards, checkboxes, and confirmation dialogs without external CDN dependencies. |
 
-## Recorded test results
+## Single-container checks
+
+- The default Compose configuration defines one service with TCP and UDP port 3000 on `10.0.0.10`. The offline maintenance override removes both ports and the TLS volume, grants write access to the key volume and disables networking.
+- The Docker test image on a host without Landlock reported 45 tests, 382 assertions, no failures or errors and two skipped kernel enforcement tests. The default launcher refused to start without Landlock. Local functional tests used the explicit `auto` setting with synthetic data.
+- In an isolated Debian 6.12.117 Linux guest with Landlock ABI 6 and UID 10001, all five profile tests passed with 65 assertions, including both tests skipped on the Docker host. The tests checked the nested reader and FFmpeg profiles, restricted file access, executable restrictions and denial of media TCP connections and listeners. Ruby and Caddy also passed the HTTPS health check with Landlock required.
+- Client IP tests covered multiple IPv4 and IPv6 proxy networks, spoofed headers, malformed chains and both setup requests. A valid setup token rejected from a public address remained usable from a private address.
+- With the target IP routed to an isolated local test container, `https://10.0.0.10:3000/setup` returned HTTP 200 over HTTP/3, HTTP/2 and HTTP/1.1 with the generated CA verified. The HTTP URL returned 308 to the HTTPS URL. Chromium exercised setup, sign-in, a synthetic local camera, local and UTC timestamps, a 640 × 360 JPEG, playback, conversion, administration and sign-out. Repeat network and certificate checks on the actual LAN.
+
+## Earlier test results for the two-container deployment
 
 - The test environment ran Docker on Linux x86-64 with Ruby 3.3.14 and FFmpeg 7.1.6. Both Compose configurations were checked. The separate test image passed 30 tests with 258 assertions and no failures or skips. This count excludes the optional network fixtures.
 - A separate integration test used Samba and NFS-Ganesha on an isolated Docker network. For each of SMB, NFSv3, and NFSv4, the viewer read one synthetic MP4 and one synthetic MKV. Running as UID 10001, it generated six 640 × 360 JPEGs with permissions `0600`. After a restart, the paths and modification times were unchanged. The setup page then returned HTTP 404.

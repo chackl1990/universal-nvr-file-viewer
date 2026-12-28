@@ -8,7 +8,7 @@ if (window.nacl && window.isSecureContext && typeof channel === 'function') {
   fields.disabled = false;
   notice.textContent = '';
 } else {
-  notice.textContent = 'A secure connection is required. Open this page over HTTPS or on localhost.';
+  notice.textContent = 'A secure connection is required. Open this page over HTTPS.';
 }
 form.addEventListener('submit', async event => {
   event.preventDefault();

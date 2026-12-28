@@ -5,3 +5,5 @@
 /keys/
 .env
 *.log
+/bin/landlock
+/tls/

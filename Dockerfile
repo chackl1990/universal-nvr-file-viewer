@@ -18,6 +18,12 @@ RUN --mount=type=secret,id=ca,mode=0444 \
 COPY lib/storage/reader.c lib/storage/
 RUN cc -std=c11 -O2 -Wall -I/usr/include/samba-4.0 -o lib/storage/reader lib/storage/reader.c -lsmbclient -lnfs
 
+
+RUN --mount=type=bind,source=lib/landlock.c,target=/src/landlock.c \
+    cc -std=c11 -O2 -Wall -Wextra -o /landlock /src/landlock.c
+
+FROM caddy:2-alpine AS caddy
+
 FROM base AS runtime
 ENV LANG=C.UTF-8
 RUN --mount=type=secret,id=ca,mode=0444 \
@@ -25,23 +31,26 @@ RUN --mount=type=secret,id=ca,mode=0444 \
     apt-get update && apt-get install -y --no-install-recommends ruby-websocket-driver ruby-minitest && \
     rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/99ca
 COPY --from=build /app/lib/storage/reader lib/storage/reader
+COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
+RUN groupadd -g 10001 viewer && useradd --no-create-home -u 10001 -g viewer -d /tmp viewer && \
+    install -d -o viewer -g viewer -m 700 /data /config /keys /backups /tls
+ENV HOME=/tmp PATH="/app/bin:${PATH}"
 
 FROM scratch AS source
 COPY lib /lib
 COPY public /public
 COPY bin /bin
-COPY LICENSE docs/TweetNaCl.LICENSE /
+COPY --from=build /landlock /bin/landlock
+COPY LICENSE docs/TweetNaCl.LICENSE Caddyfile /
 
 FROM runtime AS test
+ENV NVR_LANDLOCK=auto
 COPY --from=source / /app
 COPY test test
 CMD ["ruby","-Ilib:test","-e","Dir['test/*_test.rb'].sort.each { |f| require_relative f }"]
 
 FROM runtime
-RUN groupadd -g 10001 viewer && useradd --no-create-home -u 10001 -g viewer -d /tmp viewer && \
-    install -d -o viewer -g viewer -m 700 /data /config /keys /backups
 COPY --from=source --chmod=u=rwX,go=rX / /app
-ENV HOME=/tmp PATH="/app/bin:${PATH}"
 USER 10001:10001
-EXPOSE 3000
-CMD ["ruby","bin/server"]
+EXPOSE 3000/tcp 3000/udp
+CMD ["ruby","bin/start"]

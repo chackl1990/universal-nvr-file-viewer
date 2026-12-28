@@ -1,0 +1,40 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require_relative '../lib/endpoint'
+
+File.umask(0o077)
+endpoint = NVR::Endpoint.new
+ENV['NVR_ORIGIN'] = endpoint.origin
+landlock = '/app/bin/landlock'
+proxy_env = {
+  'HOME' => '/tls', 'XDG_DATA_HOME' => '/tls', 'XDG_CONFIG_HOME' => '/tls/config',
+  'NVR_ORIGIN' => endpoint.origin, 'NVR_TLS_NAME' => endpoint.host,
+  'NVR_LANDLOCK' => ENV.fetch('NVR_LANDLOCK', 'required')
+}
+
+# The supervisor owns no listening sockets. Stop both siblings if either
+# exits so the container never stays up with only half the service running.
+children = {}
+stopping = false
+terminate = lambda do
+  children.each_key do |pid|
+    Process.kill('TERM', pid)
+  rescue Errno::ESRCH
+    # The child exited while we were shutting down.
+  end
+end
+%w[INT TERM].each { |sig| Signal.trap(sig) { stopping = true; terminate.call } }
+begin
+  children[Process.spawn(landlock, 'web', '/usr/bin/ruby', '/app/bin/server')] = 'Ruby'
+  children[Process.spawn(proxy_env, landlock, 'proxy', '/usr/bin/caddy', 'run',
+                         '--config', '/app/Caddyfile', '--adapter', 'caddyfile', unsetenv_others: true)] = 'Caddy'
+  unless stopping
+    pid, status = Process.wait2
+    child = children.delete(pid)
+    abort "#{child} exited unexpectedly (#{status})." unless stopping
+  end
+ensure
+  terminate.call
+  children.each_key { |pid| Process.wait(pid) }
+end

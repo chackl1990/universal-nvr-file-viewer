@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'webrick'
-require 'ipaddr'
+require_relative 'client_ip'
 require_relative 'auth'
 require_relative 'channel'
 require_relative 'media'
@@ -21,9 +21,8 @@ module NVR
       @media = Media.new(library)
       @operations = Operations.new
       @live = Live.new(auth, store, library)
-      @origin = ENV.fetch('NVR_ORIGIN', 'http://localhost:3000').delete_suffix('/')
-      @secure = @origin.start_with?('https://')
-      @proxy = ENV['NVR_TRUSTED_PROXY'].to_s
+      @origin = ENV.fetch('NVR_ORIGIN', 'https://10.0.0.10:3000').delete_suffix('/')
+      @clients = ClientIP.new
       @assets = (PUBLIC + PRIVATE + %w[login.html setup.html viewer.html]).to_h do |name|
         [name, File.binread(File.expand_path("../public/#{name}", __dir__))]
       end
@@ -40,16 +39,13 @@ module NVR
       res['Cache-Control'] = 'no-store'
       res['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
       res['Cross-Origin-Resource-Policy'] = 'same-origin'
+      ip = @clients.resolve(req)
       if req.path == '/ready'
         res.status = @library.healthy? ? 200 : 503
         res.body = res.status == 200 ? 'OK' : 'Unavailable'
         return
       end
-      ip = req.peeraddr[3]
-      if !@proxy.empty?
-        raise Channel::Rejected unless ip == @proxy
-        ip = IPAddr.new(req['x-real-ip'].to_s).to_s
-      end
+      raise Channel::Rejected if req.path == '/setup' && !@clients.setup_allowed?(ip)
       ticket = req.cookies.find { |c| c.name == 'session' }&.value.to_s
       context = [ip, Digest::SHA256.hexdigest(ticket)]
       if req.request_method == 'GET'
@@ -80,7 +76,7 @@ module NVR
         data = dispatch(action, params, ticket, ip, req, res)
         res.body = reply.json(data)
       end
-    rescue Channel::Rejected, IPAddr::InvalidAddressError
+    rescue Channel::Rejected, ClientIP::Rejected
       res.status = 403
       res.body = ''
     rescue Auth::SecondFactor => e
@@ -118,8 +114,7 @@ module NVR
     end
 
     def cookie(res, ticket)
-      value = "session=#{ticket}; Path=/; HttpOnly; SameSite=Strict"
-      value += '; Secure' if @secure
+      value = "session=#{ticket}; Path=/; HttpOnly; SameSite=Strict; Secure"
       value += '; Max-Age=0' unless ticket
       res['Set-Cookie'] = value
     end
@@ -127,6 +122,7 @@ module NVR
     def dispatch(action, params, ticket, ip, req, res)
       case action
       when 'setup'
+        raise Channel::Rejected unless @clients.setup_allowed?(ip)
         @auth.setup(params, ip)
         return {}
       when 'login'

@@ -2,6 +2,7 @@
 
 require 'fileutils'
 require 'tempfile'
+require_relative 'sandbox'
 
 module NVR
   module Thumbnail
@@ -50,7 +51,7 @@ module NVR
     # FFmpeg's input, which unwinds the remote read without downloading the tail.
     def self.from_stream(output_path)
       publish(output_path) do |output|
-        IO.popen(COMMAND, 'wb', out: output, **LIMITS) do |input|
+        IO.popen(Sandbox.command('media', *COMMAND), 'wb', out: output, **LIMITS) do |input|
           catch(:complete) do
             yield lambda { |chunk|
               begin
@@ -70,7 +71,7 @@ module NVR
       publish(output_path) do |output|
         File.open(input_path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |source|
           next false unless source.stat.file? && source.size.positive?
-          system(*COMMAND, in: source, out: output, **LIMITS)
+          system(*Sandbox.command('media', *COMMAND), in: source, out: output, **LIMITS)
         end
       end
     end

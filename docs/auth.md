@@ -2,13 +2,13 @@
 
 ## First-time setup
 
-1. Follow the [README](../README.md) to initialize the installation and start the service. Check that you are connecting to the right server. For remote access, use [HTTPS with a trusted certificate](http3.md).
+1. Follow the [README](../README.md) to initialize the installation and start the service. Check that you are connecting to the right server. Use [HTTPS with a trusted certificate](http3.md) from the private network.
 2. Open `/setup`, then run `docker compose exec app appctl setup-token` in a private terminal. Keep the output confidential. Each new token replaces the previous one. It expires after ten minutes or when the service restarts, whichever comes first.
 3. Enter the token in the setup form. Choose a username and an IANA time zone such as `Europe/Vienna`. Use a password manager to generate a random password of 15 to 256 characters and enter it twice. Select **Sign in** on the login page, then set up a second factor under **My account**.
 
 The service issues tokens on demand through a local Unix socket in its private runtime directory. It closes the socket after creating the first account. That account has administrator privileges. Administrators cannot delete, disable or demote their own accounts.
 
-When using Caddy, include `-f compose.yaml -f compose.http3.yaml` after `docker compose` in every command on this page.
+Both the setup page and the encrypted setup action require a private or loopback source address. See [trusted reverse proxies](http3.md#trusted-reverse-proxies) before placing another proxy in front of Caddy.
 
 ## Roles and sessions
 
@@ -40,13 +40,13 @@ Behind a reverse proxy, verify which address the service sees before creating ru
 
 ## Local recovery
 
-If no other administrator can remove the block or reset the account, restrict external access to the installation. Run `docker compose stop app` from the directory containing the Compose file. The maintenance container runs without network access and requires exclusive access to the data and a writable backup directory at `/backups`.
+If no other administrator can remove the block or reset the account, restrict external access to the installation. Run `docker compose stop app` from the directory containing the Compose file. The one-off maintenance command runs without network access and requires exclusive access to the data and a writable backup directory at `/backups`.
 
 | Task | Command |
 | --- | --- |
-| Show the installation ID and IP rules | `docker compose run --rm maintenance appctl rules` |
-| Remove a specific block | `docker compose run --rm maintenance appctl unblock ID` |
-| Reset the password of an existing, active administrator | `docker compose run --rm maintenance appctl reset-password NAME` |
+| Show the installation ID and IP rules | `docker compose -f compose.yaml -f compose.maintenance.yaml run --rm app appctl rules` |
+| Remove a specific block | `docker compose -f compose.yaml -f compose.maintenance.yaml run --rm app appctl unblock ID` |
+| Reset the password of an existing, active administrator | `docker compose -f compose.yaml -f compose.maintenance.yaml run --rm app appctl reset-password NAME` |
 
 Add `--reset-totp` to the password reset command only if both the second factor and the recovery codes are unavailable. Set up a new second factor immediately after signing in.
 

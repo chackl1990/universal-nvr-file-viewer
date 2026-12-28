@@ -12,7 +12,7 @@ begin
   auth.start(ENV.fetch('NVR_SOCKET', '/tmp/nvr/control.sock'))
   library.start
   server = WEBrick::HTTPServer.new(
-    BindAddress: '0.0.0.0', Port: 3000, MaxClients: 48, RequestTimeout: 10,
+    BindAddress: '127.0.0.1', Port: 3100, MaxClients: 48, RequestTimeout: 10,
     ServerSoftware: 'HTTP', AccessLog: [], Logger: WEBrick::Log.new($stderr, WEBrick::Log::FATAL)
   )
   server.mount_proc('/') { |req, res| web.call(req, res) }
