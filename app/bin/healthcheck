@@ -1,20 +1,5 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-require 'net/http'
-require_relative '../lib/endpoint'
-
-endpoint = NVR::Endpoint.new
-backend = Net::HTTP.new('127.0.0.1', 3100, nil)
-abort 'Ruby is unavailable.' unless backend.get('/ready').code == '200'
-
-# Verify the real TLS listener, certificate and proxy route without relying
-# on external DNS or hairpin routing through the host's LAN interface.
-client = Net::HTTP.new(endpoint.host, endpoint.port, nil)
-client.ipaddr = '127.0.0.1'
-client.use_ssl = true
-client.ca_file = '/tls/caddy/pki/authorities/local/root.crt'
-page = client.get('/')
-unless page.code == '200' && page.content_type == 'text/html' && page.body.to_s.include?('<title>Sign in</title>')
-  abort 'HTTPS did not return the sign-in page. Check the configured hostname and listener.'
-end
+# Compatibility with existing installations that invoke ruby bin/healthcheck.
+exec File.expand_path('probe', __dir__)

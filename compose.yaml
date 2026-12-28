@@ -57,8 +57,8 @@ services:
         target: /tls
         bind: {create_host_path: false}
     healthcheck:
-      test: ["CMD", "ruby", "bin/healthcheck"]
-      interval: 30s
+      test: ["CMD", "/app/bin/probe"]
+      interval: 60s
       start_period: 30s
       start_interval: 3s
       timeout: 5s

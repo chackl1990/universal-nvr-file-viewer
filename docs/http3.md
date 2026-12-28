@@ -106,7 +106,7 @@ origin=https://10.0.0.10:3000
 curl --http3-only --cacert "$HOME/nvr-root.crt" -fsS -o /dev/null -w 'HTTP %{http_version} / %{response_code}\n' "$origin/"
 curl --http2 --cacert "$HOME/nvr-root.crt" -fsS -o /dev/null -D - "$origin/"
 curl --http1.1 --cacert "$HOME/nvr-root.crt" -fsS -o /dev/null -D - "$origin/"
-docker compose exec app ruby bin/healthcheck
+docker compose exec app /app/bin/probe
 ```
 
 Expect HTTP 200 on all three protocols. The TCP responses should advertise `h3=":3000"` or the port you selected. The container health check verifies the internal Ruby workers and makes a separate HTTPS request with certificate verification. Public requests to `/ready` receive HTTP 404. Caddy limits API requests to 65,536 bytes and passes them to Ruby over HTTP/1.1. Streaming responses and WebSocket upgrades remain unbuffered.

@@ -61,6 +61,10 @@ module NVR
       end
     end
 
+    def idle?
+      @lock.synchronize { @tabs.empty? }
+    end
+
     def reserve(ticket, ip, params)
       key = [params['kind'], params['id']]
       collection = { 'user' => 'users', 'camera' => 'cameras' }[key.first]

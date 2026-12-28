@@ -26,12 +26,13 @@ FROM caddy:2-alpine AS caddy
 FROM base AS runtime
 ENV LANG=C.UTF-8
 RUN --mount=type=secret,id=ca,mode=0444 \
+    --mount=from=build,source=/app/lib/storage/reader,target=/tmp/reader \
+    --mount=from=caddy,source=/usr/bin/caddy,target=/tmp/caddy \
     if [ -f /run/secrets/ca ]; then echo 'Acquire::https::CaInfo "/run/secrets/ca";' > /etc/apt/apt.conf.d/99ca; fi && \
-    apt-get update && apt-get install -y --no-install-recommends ruby-websocket-driver ruby-minitest && \
-    rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/99ca
-COPY --from=build /app/lib/storage/reader lib/storage/reader
-COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
-RUN groupadd -g 10001 viewer && useradd --no-create-home -u 10001 -g viewer -d /tmp viewer && \
+    apt-get update && apt-get install -y --no-install-recommends ruby-websocket-driver ruby-minitest curl && \
+    rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/99ca && \
+    install -D -m 755 /tmp/reader /app/lib/storage/reader && install -m 755 /tmp/caddy /usr/bin/caddy && \
+    groupadd -g 10001 viewer && useradd --no-create-home -u 10001 -g viewer -d /tmp viewer && \
     install -d -o viewer -g viewer -m 700 /data /data/state /data/cams /data/logs /config /keys /backups /tls
 ENV HOME=/tmp PATH="/app/bin:${PATH}"
 
@@ -54,4 +55,4 @@ FROM runtime
 COPY --from=source --chmod=u=rwX,go=rX / /app
 USER 10001:10001
 EXPOSE 3000/tcp 3000/udp
-CMD ["ruby","bin/start"]
+CMD ["ruby","--disable-gems","bin/start"]

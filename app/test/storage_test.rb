@@ -41,6 +41,15 @@ class StorageTest < Minitest::Test
     end
   end
 
+  def test_path_component_limits_apply_in_bytes
+    ['.', '..', 'a/', './a', 'a/.', 'a/..', 'a//file', '/file', "a/\n", 'x' * 256, 'a/' + 'é' * 128].each do |path|
+      refute Storage.valid_path?(path), path
+    end
+    ['...', 'a/.clip', 'a/..clip', 'a/' + 'x' * 255, 'é' * 127 + '/x'].each do |path|
+      assert Storage.valid_path?(path), path
+    end
+  end
+
   def test_invalid_ranges_and_paths_never_reach_source
     Storage.open(@camera) do |s|
       [[-1, 1], [1, -1], [1, 2**63]].each do |offset, length|

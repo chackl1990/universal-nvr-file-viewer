@@ -57,10 +57,18 @@ module NVR
       @threads&.all?(&:alive?)
     end
 
+    def release_lists
+      # Only the sorted, filtered views are disposable. Keep the NAS index
+      # and preview queues so the next viewer can browse without a rescan.
+      @mutex.synchronize { @lists&.clear }
+    end
+
     def refresh(id = nil, force: false)
       cameras = @store.read { |s| s['cameras'] }
       @mutex.synchronize do
         removed = @indexes.reject! { |key, _| !cameras.key?(key) }
+        @lists&.clear if removed
+        @priority.delete_if { |_, file| !cameras.key?(file.camera) }
         @version += 1 if removed || (force && id && !cameras.key?(id))
         [@requests, @due, @last_scan, @batches, @failed].each do |hash|
           hash.delete_if { |key, _| !cameras.key?(key) }
@@ -97,7 +105,7 @@ module NVR
 
     def list(user, params)
       cameras = @store.read { |s| s['cameras'].values.select { |c| Cameras.visible?(user, c) } }
-      indexes = @mutex.synchronize { @indexes.dup }
+      indexes, version = @mutex.synchronize { [@indexes.dup, @version] }
       zone = TZInfo::Timezone.get(user.fetch('timezone'))
       date = params['date'].to_s
       if !date.empty?
@@ -121,7 +129,7 @@ module NVR
       end
       scope = [versions.sort, user['role'], user['download'], user['timezone'], selected, query, ext, date]
       snapshot = Digest::SHA256.hexdigest(JSON.generate(scope))
-      rows = sorted_rows(snapshot, sources, query, ext, from, to)
+      rows = sorted_rows(snapshot, sources, query, ext, from, to, version)
       page_size = 24
       pages = [(rows.size + page_size - 1) / page_size, 1].max
       page = params['page'].to_i.clamp(1, pages)
@@ -143,16 +151,7 @@ module NVR
     end
 
     def preview(file)
-      path = cache_path(file)
-      if Thumbnail.cached?(path)
-        return File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |f|
-          raise Invalid, 'Cannot read the thumbnail.' unless f.stat.file? && f.stat.nlink == 1
-          f.binmode.read(Thumbnail::MAX_BYTES)
-        end
-      end
-      enqueue(file)
-    rescue Errno::ENOENT
-      enqueue(file)
+      Thumbnail.read_cached(cache_path(file)) || enqueue(file)
     end
 
     def enqueue(file)
@@ -174,7 +173,7 @@ module NVR
       end
     end
 
-    def sorted_rows(snapshot, sources, query, ext, from, to)
+    def sorted_rows(snapshot, sources, query, ext, from, to, version)
       # Use only the server-computed scope as a key. Never trust a client snapshot for access.
       cached = @mutex.synchronize { @lists&.fetch(snapshot, nil) }
       return cached if cached
@@ -190,6 +189,8 @@ module NVR
       end
       rows.sort_by! { |f| [f.timestamp ? -f.timestamp : Float::INFINITY, f.id] }
       @mutex.synchronize do
+        # A concurrent scan may have retired these recordings while we sorted.
+        return rows if version != @version
         @lists ||= {}
         @lists[snapshot] = rows.freeze
         @lists.shift if @lists.size > 4
@@ -242,18 +243,23 @@ module NVR
         next unless @store.read { |s| s['cameras'].dig(id, 'rev') == camera['rev'] }
         @mutex.synchronize do
           @version += 1
+          # A sorted page cache holds references to every matching recording.
+          # Drop stale rows even if nobody requests another page.
+          @lists&.clear unless @indexes[id]&.files.equal?(index.files)
           @indexes[id] = index
+          @failed[id] = {} if scheduled
           failures = @failed[id] ||= {}
-          failures.keep_if { |key, _| !scheduled && missing.key?(key) }
-          missing.delete_if { |key, _| failures.key?(key) }
+          failures.keep_if { |key, _| missing.delete(key) }
           # Keep the existing queue order even if the previous sweep is
           # still running. Retry failed entries after outstanding jobs.
-          pending = @batches.fetch(id, {})
-          pending.keep_if { |key, _| missing.key?(key) }
-          pending.update(missing)
-          @batches[id] = pending
+          if (pending = @batches[id])
+            pending.keep_if { |key, _| missing.key?(key) }
+            pending.update(missing)
+          elsif !missing.empty?
+            @batches[id] = missing
+          end
           @priority.delete_if { |key, file| file.camera == id && !missing.key?(key) }
-          @render.signal
+          @render.signal unless missing.empty?
         end
         LOG.info(:scan_complete)
         prune(camera['name'], index) unless index.error
@@ -261,31 +267,63 @@ module NVR
     end
 
     def missing_previews(index)
-      index.files.reject do |_, file|
-        return {} if @stop
-        Thumbnail.cached?(cache_path(file))
-      rescue SystemCallError, Invalid
-        false
+      return {} if index.files.empty? || @stop
+      # Pin the directory for this sweep. Checking the same two directory
+      # links for every cached JPEG otherwise dominates a warm rescan.
+      path = preview_dir(index.files.first.last.name)
+      missing = {}
+      File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |directory|
+        return index.files.dup unless directory.stat.directory?
+        root = "/proc/self/fd/#{directory.fileno}"
+        index.files.each do |id, file|
+          return {} if @stop
+          missing[id] = file unless Thumbnail.cached?("#{root}/#{id}.jpg")
+        rescue SystemCallError, Invalid
+          missing[id] = file
+        end
       end
+      missing
+    rescue SystemCallError, Invalid
+      # A missing directory needs one retry per file, not one failed open
+      # per path. The render worker checks the path again before writing.
+      index.files.dup
     end
 
     def hidden?(path)
-      path.split('/').any? { |part| part.start_with?('.') || part == '@eaDir' }
+      path.match?(%r{(?:\A|/)(?:\.|@eaDir(?:/|\z))})
     end
 
     def discover(camera)
       files = {}
       parser = Filename.new(camera)
+      previous = @mutex.synchronize { @indexes[camera['id']] }
+      previous = nil unless previous&.rev == camera['rev']
+      unchanged = !previous.nil?
+      prefix = [camera['id'], camera.fetch('source_rev', camera['rev'])].join("\0")
       Storage.open(camera) do |source|
         source.each_file do |path, size, mtime|
           next if size <= 0 || hidden?(path)
-          ext, timestamp = parser.parse(path)
-          next unless ext
+          # The ID includes all source metadata. A match in the same camera
+          # revision also has the same filename parser and time zone.
+          id = Digest::SHA256.hexdigest("#{prefix}\0#{path}\0#{size}\0#{mtime}")
+          file = previous&.files&.[](id)
+          unless file
+            ext, timestamp = parser.parse(path)
+            next unless ext
+            unchanged = false
+            # Share the frozen ID with the hash key and intern the small,
+            # allowlisted extension rather than retaining a copy per file.
+            file = Recording.new(id: id.freeze, camera: camera['id'], name: camera['name'], rev: camera['rev'],
+                                 path: path.freeze, size: size, ext: -ext, timestamp: timestamp).freeze
+          end
           raise Invalid, 'File limit reached. Select a smaller camera folder or increase NVR_MAX_FILES.' if files.size >= MAX_FILES
-          id = Digest::SHA256.hexdigest([camera['id'], camera.fetch('source_rev', camera['rev']), path, size, mtime].join("\0"))
-          files[id] = Recording.new(id: id, camera: camera['id'], name: camera['name'], rev: camera['rev'], path: path,
-                                    size: size, ext: ext, timestamp: timestamp)
+          files[file.id] = file
         end
+      end
+      # Every ID was already present and none disappeared. Avoid another
+      # sort and digest, but still update the scan time and check all JPEGs.
+      if unchanged && files.size == previous.files.size
+        return Index.new(rev: previous.rev, files: previous.files, fingerprint: previous.fingerprint, updated: Time.now.to_i)
       end
       build_index(camera, files)
     rescue Storage::Error, Invalid, ArgumentError => e
@@ -312,7 +350,11 @@ module NVR
       @mutex.synchronize do
         loop do
           return if @stop
-          return @priority.shift.last unless @priority.empty?
+          unless @priority.empty?
+            key, file = @priority.shift
+            # A playback-only edit can retain the ID under a newer revision.
+            return @batches[file.camera]&.delete(key) || file
+          end
           if @batches.empty?
             @render.wait(@mutex)
             next

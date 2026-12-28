@@ -129,11 +129,11 @@ The script builds the image and checks the configured origin, trusted proxy list
 
 ```sh
 docker compose ps
-docker compose exec -T app ruby /app/bin/healthcheck
+docker compose exec -T app /app/bin/probe
 docker compose exec -T app /app/bin/landlock --abi
 ```
 
-The service should report `healthy`. The health check verifies the Ruby backend and makes a certificate-verified HTTPS request through Caddy. It exits silently on success. If startup fails, inspect `docker compose logs --tail=100 app` and [troubleshoot the installation](#troubleshooting).
+The service should report `healthy`. The health check verifies the Ruby workers and makes a certificate-verified HTTPS request through Caddy. It exits silently on success. Docker checks every three seconds during startup and once a minute after startup. Three consecutive failures mark the container unhealthy. If startup fails, inspect `docker compose logs --tail=100 app` and [troubleshoot the installation](#troubleshooting).
 
 The last command reports the Landlock ABI available inside the container. If the installer stopped after building the image, you can check the ABI without mounting application data.
 
@@ -242,7 +242,7 @@ Compare `.env` with the new `.env.example` and review the LAN and Landlock setti
 ```sh
 bash upgrade.sh
 docker compose ps
-docker compose exec -T app ruby /app/bin/healthcheck
+docker compose exec -T app /app/bin/probe
 ```
 
 The script builds and checks the new image before stopping the old service. It adds the private `./data/logs` directory to installations that predate file logging. Run the script even when daily logging is disabled. It checks the existing installation, creates and verifies an offline backup, then starts the new service and waits up to 180 seconds for it to become healthy. It refuses to stop a container using a different data path from the one selected for this upgrade.
@@ -320,6 +320,14 @@ When available, the service worker handles playback over the encrypted message c
 | `NVR_DAILY_WRITE_MIB` | `1024` | Daily process write volume in MiB that triggers a warning on the System page |
 
 Apply changes with `docker compose up -d --wait app`. The old `NVR_TEMP_BYTES` setting can be removed from existing installations. One conversion and one preview can run concurrently. Restrict the storage servers and camera network to trusted systems. The internal Ruby listener stays on container loopback. NaCl Box message encryption relies on trusted delivery of the scripts and public key.
+
+### Idle resource use
+
+The viewer keeps its recording index in RAM. Each scan still checks the NAS listing and validates the JPEGs. Unchanged recordings reuse their existing metadata. The scanner and preview worker sleep between jobs. Missing or damaged previews can keep FFmpeg busy even when no browser is open.
+
+After a quiet interval with no open tabs or active transfers, the next health check releases cached search results. Ruby can then return unused memory to Linux. This cleanup runs once after activity and uses the existing health check timer. It leaves the recording index and all valid JPEGs available.
+
+To compare deployments, run `docker stats --no-stream "$(docker compose ps -q app)"` after the initial scan and preview queue finish. Allow two minutes after closing the last tab. Compare several samples over a full health check interval. The **System** page reports the Ruby web process alone.
 
 ### Private data on the host
 

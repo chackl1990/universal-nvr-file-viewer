@@ -28,6 +28,10 @@ module NVR
       @encoder = SizedQueue.new(1)
     end
 
+    def idle?
+      @slots.empty?
+    end
+
     def stream(response, reply, params, &access)
       camera, file = access.call
       meta = metadata(file, params)

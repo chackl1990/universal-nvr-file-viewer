@@ -55,4 +55,25 @@ class EndpointTest < Minitest::Test
       assert_raises(ArgumentError) { NVR::Endpoint.new('NVR_PORT' => port) }
     end
   end
+
+  def test_probe_requires_worker_health_verified_tls_and_sign_in_page
+    probe = File.expand_path('../bin/probe', __dir__)
+    script = <<~'SH'
+      curl() { printf '%s' "$BODY"; return "$STATUS"; }
+      . "$1"
+    SH
+    run = lambda do |body, status = 0|
+      env = { 'NVR_ORIGIN' => 'https://camera.example:443/', 'NVR_PORT' => '3000',
+              'BODY' => body, 'STATUS' => status.to_s }
+      Open3.capture3(env, 'sh', '-c', script, 'test', probe).last.success?
+    end
+    healthy = 'OK|200|<title>Sign in</title>|200|text/html'
+    assert run.call(healthy)
+    assert run.call(healthy + '; charset=utf-8')
+    refute run.call(healthy, 60) # curl certificate verification failure
+    refute run.call(healthy.sub('OK|200', 'Unavailable|503'))
+    refute run.call(healthy.sub('Sign in', 'Gateway error'))
+    refute run.call(healthy.sub('200|text', '502|text'))
+    refute run.call(healthy.sub('text/html', 'text/plain'))
+  end
 end

@@ -15,9 +15,12 @@ module NVR
     HOST = /\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/i
 
     def self.valid_path?(path)
-      path.valid_encoding? && path.bytesize.between?(1, 3500) &&
-        !path.match?(/[\\\x00-\x1f\x7f]/) &&
-        path.split('/', -1).none? { |part| ['', '.', '..'].include?(part) || part.bytesize > 255 }
+      return false unless path.valid_encoding? && path.bytesize.between?(1, 3500)
+      # Reject empty, "." and ".." components without allocating a list of
+      # strings for every entry. Only long paths need per-component lengths.
+      return false if path.match?(%r{[\\\x00-\x1f\x7f]|(?:\A|/)\.{0,2}(?:/|\z)})
+
+      path.bytesize <= 255 || path.split('/').none? { |part| part.bytesize > 255 }
     end
 
     def self.validate!(camera)
@@ -124,13 +127,13 @@ module NVR
         return enum_for(__method__) unless block_given?
         run('list') do |out|
           out.each_line("\0", 4200) do |line|
-            raise Error, 'The file listing is incomplete.' unless line.end_with?("\0")
-            size, mtime, name = line.chomp("\0").split("\t", 3)
+            raise Error, 'The file listing is incomplete.' unless line.chomp!("\0")
+            size, mtime, name = line.split("\t", 3)
             next unless name && Storage.valid_path?(name.force_encoding('UTF-8'))
-            unless size.match?(/\A\d+\z/) && mtime.match?(/\A-?\d+\z/) && size.to_i <= MAX_OFFSET
+            unless size.match?(/\A\d+\z/) && mtime.match?(/\A-?\d+\z/) && (bytes = size.to_i) <= MAX_OFFSET
               raise Error, 'Invalid file metadata.'
             end
-            yield name, Integer(size, 10), Integer(mtime, 10)
+            yield name, bytes, mtime.to_i
           end
         end
       end

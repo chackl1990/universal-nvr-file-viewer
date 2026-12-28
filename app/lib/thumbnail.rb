@@ -9,6 +9,9 @@ module NVR
   module Thumbnail
     MAX_BYTES = 512 * 1024
     TIMEOUT = Integer(ENV.fetch('NVR_THUMBNAIL_TIMEOUT', '300')).clamp(1, 3600)
+    JPEG_START = "\xff\xd8\xff".b.freeze
+    JPEG_END = "\xff\xd9".b.freeze
+    BRIGHT = "\x20-\xff".b.freeze
     Frame = Struct.new(:dimensions, :pixels, :black_point)
 
     # Select the first decoded frame in each half second. Unlike an fps
@@ -37,13 +40,30 @@ module NVR
       '-threads', '1', '-flush_packets', '1', '-f', 'yuv4mpegpipe', 'pipe:1'
     ]).freeze
 
-    def self.cached?(path)
+    def self.open_cache(path)
       File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
-        file.stat.file? && file.stat.nlink == 1 && file.size.between?(128, MAX_BYTES) &&
-          file.pread(3, 0) == "\xff\xd8\xff".b && file.pread(2, file.size - 2) == "\xff\xd9".b
+        stat = file.stat
+        return unless stat.file? && stat.nlink == 1 && stat.size.between?(128, MAX_BYTES)
+        yield file, stat.size
       end
     rescue Errno::ENOENT, Errno::ELOOP, EOFError
-      false
+      nil
+    end
+    private_class_method :open_cache
+
+    # Background sweeps only need the JPEG markers. For a browser request,
+    # check the exact bytes being served without reopening the same file.
+    def self.cached?(path)
+      open_cache(path) do |file, size|
+        file.pread(3, 0) == JPEG_START && file.pread(2, size - 2) == JPEG_END
+      end || false
+    end
+
+    def self.read_cached(path)
+      open_cache(path) do |file, size|
+        data = file.binmode.read(size)
+        data if data&.bytesize == size && data.start_with?(JPEG_START) && data.end_with?(JPEG_END)
+      end
     end
 
     LIMITS = { err: File::NULL, close_others: true, unsetenv_others: true,
@@ -60,24 +80,35 @@ module NVR
 
       dimensions = "#{width}x#{height}"
       area = width * height
+      center = area / 2 + width / 2
+      # Reuse the plane buffers across samples of a dark recording, keeping
+      # the winning sample intact until a brighter one replaces it.
+      luma = String.new(capacity: area * 3 / 2)
+      chroma = String.new(capacity: area / 2)
       best = nil
       score = 0
       while (marker = frames.gets("\n", 64))
         return unless marker == "FRAME\n"
-        pixels = frames.read(area * 3 / 2)
-        return unless pixels&.bytesize == area * 3 / 2
+        return unless frames.read(area, luma)&.bytesize == area
+        return unless frames.read(area / 2, chroma)&.bytesize == area / 2
 
-        luma = pixels.byteslice(0, area)
-        # Preserve the old blackframe rule for normal scenes. A subsequent
-        # well-lit sample always wins over a timestamp on a dark background.
-        return Frame.new(dimensions, pixels, nil) if luma.count("\x20-\xff".b) * 50 > area
+        first = luma.getbyte(0)
+        next if first <= 16 && luma.count(first.chr) == area
+
+        # A small central strip can already prove that more than 2% of the
+        # whole frame is lit. Inconclusive samples still get the full check.
+        lit = luma.getbyte(center) >= 32 && luma.byteslice(area / 2, area / 16).count(BRIGHT) * 50 > area
+        if lit || luma.count(BRIGHT) * 50 > area
+          return Frame.new(dimensions, luma << chroma, nil)
+        end
 
         brightness = luma.sum(32)
         next unless brightness > score
-        next if luma.getbyte(0) <= 16 && luma.squeeze.bytesize == 1
 
         score = brightness
-        best = Frame.new(dimensions, pixels, [brightness / area, 16].min)
+        previous = best&.pixels
+        best = Frame.new(dimensions, luma << chroma, [brightness / area, 16].min)
+        luma = previous || String.new(capacity: area * 3 / 2)
       end
       best
     end

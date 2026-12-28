@@ -74,6 +74,33 @@ class ThumbnailTest < Minitest::Test
     assert_green_preview
   end
 
+  def test_cache_sweep_and_preview_reads_apply_the_same_file_checks
+    path = File.join(@dir, 'cached.jpg')
+    jpeg = "\xff\xd8\xff".b + 'x' * 128 + "\xff\xd9".b
+    File.binwrite(path, jpeg)
+    assert NVR::Thumbnail.cached?(path)
+    assert_equal jpeg, NVR::Thumbnail.read_cached(path)
+
+    link = File.join(@dir, 'link.jpg')
+    File.symlink(path, link)
+    refute NVR::Thumbnail.cached?(link)
+    assert_nil NVR::Thumbnail.read_cached(link)
+    File.unlink(link)
+    File.link(path, link)
+    refute NVR::Thumbnail.cached?(path)
+    assert_nil NVR::Thumbnail.read_cached(path)
+    File.unlink(link)
+
+    [jpeg[1..], jpeg[0...-1], jpeg * 4000].each do |bad|
+      File.binwrite(path, bad)
+      refute NVR::Thumbnail.cached?(path)
+      assert_nil NVR::Thumbnail.read_cached(path)
+    end
+    File.unlink(path)
+    refute NVR::Thumbnail.cached?(path)
+    assert_nil NVR::Thumbnail.read_cached(path)
+  end
+
   def test_black_only_has_no_cache_entry
     video = recording('black:s=160x90:r=8:d=1')
     refute NVR::Thumbnail.generate(video, @output)
@@ -106,6 +133,28 @@ class ThumbnailTest < Minitest::Test
     require 'stringio'
     assert_nil NVR::Thumbnail.choose(StringIO.new("YUV4MPEG2 W642 H360 F20:1 C420jpeg\nFRAME\n"))
     assert_nil NVR::Thumbnail.choose(StringIO.new("YUV4MPEG2 W640 H360 F20:1 C420jpeg\nFRAME\nshort"))
+  end
+
+  def test_reused_planes_preserve_the_best_dark_frame_and_its_chroma
+    require 'stringio'
+    header = "YUV4MPEG2 W8 H8 F20:1 C420jpeg\n".b
+    samples = [4, 8, 12, 16, 2, 1].map { |n| n.chr * 63 + (n + 1).chr + (128 + n).chr * 32 }
+    data = header + samples.map { |sample| "FRAME\n".b + sample }.join
+    frame = NVR::Thumbnail.choose(StringIO.new(data))
+    assert_equal samples[3], frame.pixels
+    assert_equal 16, frame.black_point
+    assert_nil NVR::Thumbnail.choose(StringIO.new(data[0...-1]))
+  end
+
+  def test_brightness_threshold_uses_the_whole_frame
+    require 'stringio'
+    header = "YUV4MPEG2 W10 H10 F20:1 C420jpeg\nFRAME\n".b
+    dark = "\x10".b * 100 + "\x80".b * 50
+    dark[54, 2] = "\x20".b * 2 # Exactly 2%, both in the central strip.
+    refute_nil NVR::Thumbnail.choose(StringIO.new(header + dark)).black_point
+    lit = dark.dup
+    lit.setbyte(0, 32)
+    assert_nil NVR::Thumbnail.choose(StringIO.new(header + lit)).black_point
   end
 
   def test_reject_playlist_disguised_as_video

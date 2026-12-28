@@ -8,6 +8,7 @@ require_relative 'channel'
 require_relative 'media'
 require_relative 'stream_links'
 require_relative 'operations'
+require_relative 'idle_memory'
 require_relative 'live'
 
 module NVR
@@ -24,6 +25,7 @@ module NVR
       @media = Media.new(library)
       @links = StreamLinks.new
       @operations = Operations.new
+      @idle_memory = IdleMemory.new
       @live = Live.new(auth, store, library)
       @clients = ClientIP.new
       @assets = (PUBLIC + PRIVATE + %w[login.html setup.html viewer.html]).to_h do |name|
@@ -46,6 +48,9 @@ module NVR
       if req.path == '/ready'
         res.status = @library.healthy? ? 200 : 503
         res.body = res.status == 200 ? 'OK' : 'Unavailable'
+        if res.status == 200
+          @idle_memory.check(@last_transfer, @library) { @live.idle? && @media.idle? }
+        end
         return
       end
       raise Channel::Rejected if req.path == '/setup' && !@clients.setup_allowed?(ip)
@@ -70,6 +75,7 @@ module NVR
                                      same_origin?(req) && req['content-type'] == 'application/octet-stream' &&
                                      req['transfer-encoding'].nil? && req['content-length'].to_i.between?(73, 65_536)
       action, params, reply = @channel.open(context, req.body.to_s.b)
+      @last_transfer = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       res['Content-Type'] = 'application/octet-stream'
       if action == 'media'
         res.body = @media.stream(res, reply, params) { media_access(ticket, ip, params) }
@@ -157,6 +163,7 @@ module NVR
       raise Channel::Rejected if req['origin'] && !same_origin?(req)
       raise Channel::Rejected if req['sec-fetch-site'] && req['sec-fetch-site'] != 'same-origin'
       params = @links.resolve(req.path, context) or raise Channel::Rejected
+      @last_transfer = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       @media.native(res, params.merge('range' => req['range'].to_s)) { media_access(ticket, ip, params) }
     rescue Auth::Error, Invalid
       raise Channel::Rejected

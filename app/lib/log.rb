@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require 'logger'
-require_relative 'log_files'
 require_relative 'service_output'
 
 module NVR
@@ -82,6 +81,7 @@ module NVR
         warn(:invalid_retention)
         days = 30
       end
+      require_relative 'log_files'
       @files = LogFiles.new(directory, days)
     end
 

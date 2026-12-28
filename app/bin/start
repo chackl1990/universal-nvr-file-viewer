@@ -44,14 +44,17 @@ terminate = lambda do
 end
 %w[INT TERM].each { |sig| Signal.trap(sig) { stopping = true; terminate.call } }
 begin
-  launch.call('ruby', { 'NVR_LOG_RELAY' => '1' }, landlock, 'web', '/usr/bin/ruby', '/app/bin/server')
+  # Bound glibc's per-thread arenas so closed connections do not each
+  # leave a separate heap behind. This does not cap Ruby or video memory.
+  web_env = { 'NVR_LOG_RELAY' => '1', 'MALLOC_ARENA_MAX' => '2' }
+  launch.call('ruby', web_env, landlock, 'web', '/usr/bin/ruby', '/app/bin/server')
   launch.call('caddy', proxy_env, landlock, 'proxy', '/usr/bin/caddy', 'run',
               '--config', '/app/Caddyfile', '--adapter', 'caddyfile', unsetenv_others: true)
   if log.file?
     timer = Thread.new do
       loop do
         now = Time.now.utc
-        sleep [86_400 - now.to_i % 86_400, 60].min
+        sleep 86_400 - now.to_i % 86_400
         log.maintain
       end
     end
