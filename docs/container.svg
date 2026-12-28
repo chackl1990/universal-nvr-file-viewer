@@ -1,0 +1,191 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1500" height="976" viewBox="0 0 1500 976" role="img" aria-labelledby="title description">
+  <title id="title">NVR Viewer single-container architecture</title>
+  <desc id="description">HTTPS requests reach Caddy on port 3000. Caddy forwards them over loopback to Ruby on port 3100. Ruby reads recordings through a native SMB or NFS client and pipes media to FFmpeg for previews or optional conversion. Four Landlock profiles restrict these processes. Recordings stay on the NAS. Only the six directories listed at the bottom are mounted from the host data directory.</desc>
+  <defs>
+    <style>
+      text {font-family:"Inter","Segoe UI","DejaVu Sans",sans-serif; fill:#edf5f2}
+      .eyebrow {font-weight:700; font-size:16px; letter-spacing:2.2px; fill:#caf285}
+      .title {font-size:37px; font-weight:700; letter-spacing:-1.1px}
+      .heading {font-weight:700; font-size:24px; letter-spacing:-.6px}
+      .body, .body text {font-size:19px; fill:#c2d1d1}
+      .small {font-size:17px; fill:#b0c1c2}
+      .label {font-weight:700; font-size:17px; fill:#caf285}
+      .code, .code text {font-family:"DejaVu Sans Mono",monospace; font-size:18px; fill:#a1e2de}
+      .profile {font-family:"DejaVu Sans Mono",monospace; font-size:16px; fill:#caf285; text-anchor:middle}
+      .plate {fill:#1e2b2e; stroke:#43595c; stroke-width:1.5}
+      .chip {fill:#2b402d; stroke:#4a6440; stroke-width:1}
+      .icon {fill:none; stroke:#caf285; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round}
+      .detail {fill:none; stroke:#6e9397; stroke-width:2; stroke-linecap:round; stroke-linejoin:round}
+      .request {fill:none; stroke:#caf285; stroke-width:3; stroke-linejoin:round; marker-end:url(#arrow)}
+      .control {fill:none; stroke:#98b7ba; stroke-width:2.5; stroke-dasharray:6 6}
+    </style>
+    <marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="14" viewBox="0 0 12 14" refX="11" refY="7" orient="auto">
+      <path d="M0 0 12 7 0 14Z" fill="#caf285"/>
+    </marker>
+    <g id="bay">
+      <rect width="30" height="86" rx="5" fill="#0f1719" stroke="#688589" stroke-width="1.5"/>
+      <path d="M8 11H22" class="icon"/>
+      <path d="M10 28H20M10 35H20M10 42H20M10 49H20" class="detail"/>
+      <rect x="7" y="61" width="16" height="16" rx="3" fill="#354a4e"/>
+    </g>
+  </defs>
+
+  <rect width="1500" height="976" fill="#101719"/>
+  <!-- Product identity and legend -->
+  <g transform="translate(40 32)">
+    <rect width="66" height="66" rx="18" fill="#caf285"/>
+    <path d="M15 27V18H25M41 18H51V27M51 39V48H41M25 48H15V39" stroke="#12201a" stroke-width="4" stroke-linejoin="round" fill="none"/>
+    <path d="M27 22 44 33 27 44Z" fill="#12201a"/>
+  </g>
+  <text x="128" y="51" class="eyebrow">NVR VIEWER</text>
+  <text x="126" y="95" class="title">Single-container architecture</text>
+  <g transform="translate(801 65)">
+    <path d="M0 0H44" class="request"/>
+    <text x="57" y="6" class="small">Request path</text>
+    <path d="M207 0H254" class="control"/>
+    <text x="265" y="6" class="small">Supervision</text>
+    <rect x="408" y="-16" width="62" height="32" rx="9" class="chip"/>
+    <text x="439" y="6" class="profile">web</text>
+    <text x="483" y="6" class="small">Landlock profile</text>
+  </g>
+
+  <!-- Runtime boundary of the Compose service -->
+  <rect x="260" y="140" width="980" height="574" rx="26" fill="#152022" stroke="#67826b" stroke-width="2"/>
+  <g transform="translate(298 164)" class="icon">
+    <path d="M0 9 16 0 32 9V27L16 36 0 27Z M0 9 16 18 32 9M16 18V36M8 4.5 24 13.5"/>
+  </g>
+  <text x="348" y="191" class="heading">Docker Compose · app</text>
+  <text x="1200" y="189" class="small" text-anchor="end">UID 10001   ·   Read-only root   ·   All capabilities dropped</text>
+  <path d="M260 220H1240" stroke="#33494a" stroke-width="1.5"/>
+
+  <!-- External client -->
+  <g transform="translate(46 273)">
+    <rect x="0" y="0" width="168" height="116" rx="10" class="plate"/>
+    <rect x="9" y="9" width="150" height="98" rx="4" fill="#0f1719"/>
+    <g fill="#739698"><circle cx="18" cy="18" r="2"/><circle cx="25" cy="18" r="2"/><circle cx="32" cy="18" r="2"/></g>
+    <path d="M20 31H148" class="detail"/>
+    <rect x="19" y="40" width="80" height="57" rx="4" fill="#2c4032" stroke="#83a467"/>
+    <path d="M52 56 73 68 52 81Z" fill="#caf285"/>
+    <rect x="107" y="40" width="42" height="25" rx="4" fill="#344b4d"/>
+    <rect x="107" y="72" width="42" height="25" rx="4" fill="#344b4d"/>
+    <path d="M84 117V132M58 132H110" class="detail"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="130" y="452" class="heading">Browser</text>
+    <text x="130" y="487" class="code">HTTPS :3000</text>
+    <path d="M52 513H208" stroke="#375054"/>
+    <text x="130" y="550" class="label">TCP</text>
+    <text x="130" y="579" class="body">HTTP/1.1 and 2</text>
+    <text x="130" y="628" class="label">UDP</text>
+    <text x="130" y="657" class="body">HTTP/3 · QUIC</text>
+  </g>
+
+  <!-- External read-only camera storage -->
+  <g transform="translate(1286 273)">
+    <rect width="168" height="132" rx="11" class="plate"/>
+    <use xlink:href="#bay" x="12" y="11"/><use xlink:href="#bay" x="50" y="11"/>
+    <use xlink:href="#bay" x="88" y="11"/><use xlink:href="#bay" x="126" y="11"/>
+    <circle cx="25" cy="114" r="6" fill="none" stroke="#9adcd8" stroke-width="2"/>
+    <path d="M108 114H151M46 114H53M64 114H71" class="detail"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="1370" y="452" class="heading">NAS</text>
+    <text x="1370" y="487" class="code">Read-only</text>
+    <path d="M1292 513H1448" stroke="#375054"/>
+    <text x="1370" y="550" class="label">Network shares</text>
+    <text x="1370" y="579" class="body">SMB 2 or 3</text>
+    <text x="1370" y="607" class="body">NFS 3 or 4.0</text>
+    <text x="1370" y="650" class="small">Original videos</text>
+    <text x="1370" y="675" class="small">stay on the NAS.</text>
+  </g>
+
+  <!-- The reader is a child process of the Ruby service. -->
+  <path class="request" d="M215 334H298"/>
+  <path class="request" d="M566 334H615"/>
+  <path class="request" d="M883 334H932"/>
+  <path class="request" d="M1200 334H1284"/>
+  <path class="control" d="M433 536V472M562 536V507H680V472"/>
+  <path class="request" d="M820 472V506H1000V534"/>
+
+  <g transform="translate(300 249)">
+    <rect width="266" height="223" rx="16" class="plate"/>
+    <g transform="translate(25 24)" class="icon">
+      <path d="M18 0 35 7V20Q35 33 18 41Q1 33 1 20V7Z M10 19 16 25 27 13"/>
+    </g>
+    <rect x="167" y="25" width="76" height="31" rx="9" class="chip"/>
+    <text x="205" y="46" class="profile">proxy</text>
+    <text x="23" y="104" class="heading">Caddy</text>
+    <text x="23" y="141" class="body">TLS termination</text>
+    <text x="23" y="170" class="body">Reverse proxy</text>
+    <text x="23" y="199" class="small">HTTP/1.1 upstream</text>
+  </g>
+  <g transform="translate(617 249)">
+    <rect width="266" height="223" rx="16" fill="#22332f" stroke="#99c76f" stroke-width="2"/>
+    <g transform="translate(23 24)" class="icon">
+      <path d="M0 14 9 2H33L42 14 21 40Z M0 14H42M9 2 13 14 21 40 29 14 33 2M13 14 21 2 29 14"/>
+    </g>
+    <rect x="181" y="25" width="62" height="31" rx="9" class="chip"/>
+    <text x="212" y="46" class="profile">web</text>
+    <text x="23" y="104" class="heading">Ruby / WEBrick</text>
+    <text x="23" y="141" class="body">API and WebSocket</text>
+    <text x="23" y="170" class="body">In-memory index</text>
+    <text x="23" y="199" class="code">127.0.0.1:3100</text>
+  </g>
+  <g transform="translate(934 249)">
+    <rect width="266" height="223" rx="16" class="plate"/>
+    <g transform="translate(23 24)" class="icon">
+      <path d="M0 32V6Q0 3 3 3H15L21 10H38Q41 10 41 13V18M0 35 6 18H45L39 35Z"/>
+    </g>
+    <rect x="157" y="25" width="86" height="31" rx="9" class="chip"/>
+    <text x="200" y="46" class="profile">reader</text>
+    <text x="23" y="104" class="heading">Native reader</text>
+    <text x="23" y="141" class="body">List and stream files</text>
+    <text x="23" y="170" class="body">No share mounts</text>
+    <text x="23" y="199" class="small">libsmbclient + libnfs</text>
+  </g>
+
+  <!-- Supervision and on-demand media processing -->
+  <g transform="translate(300 536)">
+    <rect width="404" height="142" rx="16" class="plate"/>
+    <g class="detail" transform="translate(26 24)">
+      <rect width="34" height="27" rx="4"/><path d="M7 7 14 13 7 20M18 20H26"/>
+    </g>
+    <text x="75" y="46" class="heading">Supervisor</text>
+    <text x="380" y="45" class="code" text-anchor="end">bin/start</text>
+    <text x="25" y="85" class="body">Starts Caddy and Ruby together</text>
+    <text x="25" y="115" class="body">and manages their logs.</text>
+  </g>
+  <g transform="translate(796 536)">
+    <rect width="404" height="142" rx="16" class="plate"/>
+    <g class="icon" transform="translate(25 24)">
+      <rect width="36" height="28" rx="4"/><path d="M14 8 24 14 14 20Z"/>
+    </g>
+    <text x="75" y="46" class="heading">FFmpeg</text>
+    <rect x="303" y="21" width="78" height="31" rx="9" class="chip"/>
+    <text x="342" y="42" class="profile">media</text>
+    <text x="25" y="85" class="body">JPEG previews and optional</text>
+    <text x="25" y="115" class="body">conversion through pipes.</text>
+  </g>
+
+  <!-- Bind mounts only. Temporary storage and offline backups are excluded. -->
+  <path d="M750 714V752" stroke="#84bebf" stroke-width="3"/>
+  <circle cx="750" cy="733" r="5" fill="#a1e2de"/>
+  <rect x="40" y="752" width="1420" height="190" rx="20" fill="#142326" stroke="#45686b" stroke-width="1.5"/>
+  <g transform="translate(75 775)" stroke="#a1e2de" stroke-width="2.5" fill="none" stroke-linejoin="round">
+    <path d="M0 4H13L18 9H34V30H0Z M0 13H34"/>
+  </g>
+  <text x="125" y="800" class="heading">Host storage</text>
+  <text x="313" y="799" class="code">./data</text>
+  <text x="1422" y="798" text-anchor="end" class="small">Bind mounts shown by container path</text>
+  <path d="M74 821H1426M518 840V920M1000 840V920" stroke="#334f53" stroke-width="1.5"/>
+  <g class="code">
+    <text x="77" y="866">/data/state</text><text x="77" y="908">/data/cams</text>
+    <text x="557" y="866">/config</text><text x="557" y="908">/tls</text>
+    <text x="1039" y="866">/keys</text><text x="1039" y="908">/data/logs</text>
+  </g>
+  <g class="body">
+    <text x="229" y="866">Encrypted app state</text><text x="229" y="908">Camera previews</text>
+    <text x="686" y="866">Installation marker</text><text x="686" y="908">Caddy certificates</text>
+    <text x="1177" y="866">Read-only master key</text><text x="1177" y="908">Optional daily logs</text>
+  </g>
+</svg>

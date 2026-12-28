@@ -4,6 +4,25 @@ Browse and play recordings that network cameras save to a file server. This Ruby
 
 Search the archive by filename and filter by camera, date or file type. Play recordings in sequence, seek within supported files and optionally let viewers download originals. Each camera defaults to original playback. You can enable FFmpeg conversion separately for cameras that need it. A fresh installation has no users, sample cameras or default password.
 
+[Quick start on the LAN](#quick-start-on-the-lan) · [Upgrade an existing installation](#upgrade-an-existing-installation) · [Container diagram](docs/container.svg)
+
+## Screenshots and architecture
+
+![Recordings on desktop with four camera previews for today and three earlier days collapsed](docs/screenshots/recordings.png)
+
+[Mobile archive](docs/screenshots/recordings-mobile.png) · [Video player](docs/screenshots/player.png) · [Camera list](docs/screenshots/cameras.png) · [NFS camera settings](docs/screenshots/camera-settings.png)
+
+**AI assistance** — Developers used AI to help write and test the code, create the SVG diagram and capture the screenshots in Chromium. The screenshots show the actual viewer with simulated data and AI-generated camera images. They contain no private recordings.
+
+<details>
+<summary>How the viewer runs in one Docker container</summary>
+
+![Caddy forwards HTTPS requests to Ruby. The native reader accesses the NAS, and FFmpeg handles previews and optional conversion.](docs/container.svg)
+
+Caddy and Ruby run as separate processes in the same container. Ruby keeps the recording index in memory and streams original files from the NAS. Only previews and application data persist under `./data` on the host. See [Landlock profiles](docs/landlock.md) and [read-only storage](docs/storage.md).
+
+</details>
+
 ## Quick start on the LAN
 
 Follow these steps for a **new Linux installation**. If you already have accounts or camera settings, go to [Upgrade an existing installation](#upgrade-an-existing-installation).
@@ -263,7 +282,9 @@ For example, a viewer in `Europe/Vienna` sees `20261005/063606.mp4` at 06:36:06 
 
 **Recordings** lists videos from all selected cameras, newest first. Each heading uses your account’s calendar date. Today and yesterday have the suffixes **(Today)** and **(Yesterday)**. Select a heading to collapse or expand that day. Collapsed days stay closed as more recordings load and during live updates. Reloading the browser tab expands all days.
 
-The viewer appends up to 24 recordings as you approach the bottom. You can also use **Load more**. A day that spans multiple batches keeps a single heading. Files without a recognized date appear last. [Live updates](docs/live.md) request only missing previews close to the visible area in expanded groups.
+The viewer appends up to 24 recordings as you approach the bottom. You can also use **Load more**. A day that spans multiple batches keeps a single heading. Files without a recognized date appear last.
+
+The viewer scans the NAS every 30 minutes. Use **Refresh** to request an earlier scan. Once a scan finds a new recording, [live updates](docs/live.md) normally refresh the visible list within six seconds over an active WebSocket connection. The viewer keeps your filters and waits until you close the player or editor. It requests only missing previews close to the visible area in expanded groups.
 
 Under **Cameras → Edit → Playback**, choose the default for each camera.
 
