@@ -42,6 +42,7 @@ label small {font-size:12px;font-weight:400}
 .seal svg {width:24px;height:24px}
 .login h1 {margin:19px 0 25px;font-size:30px}
 .login input,.login button {min-height:48px;font-size:16px}
+.login fieldset:disabled button {opacity:1}
 .login .primary {margin-top:7px}
 .login [role=alert] {margin-bottom:0}
 .shell {display:grid;grid-template-columns:224px minmax(0,1fr)}

@@ -13,9 +13,13 @@
     <fieldset disabled>
       <label>Username<input name="name" autocomplete="username" autocapitalize="off" required maxlength="64"></label>
       <label>Password<input type="password" name="password" autocomplete="current-password" maxlength="256" required></label>
-      <button class="primary">Sign in <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+      <button class="primary">
+        <span aria-live="polite" data-pending="Signing in…">Sign in</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+      </button>
     </fieldset>
-    <p role="alert">Enable JavaScript to sign in securely.</p>
+    <p role="alert"></p>
+    <noscript><p role="alert">Enable JavaScript to sign in securely.</p></noscript>
   </form>
 </main>
 </body></html>

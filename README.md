@@ -1,6 +1,10 @@
 # Universal NVR File Viewer
 
-Browse and play recordings that network cameras save to a file server. This Ruby application reads SMB 2/3 and NFS 3 or 4.0 shares directly from Docker. **Access is read-only.** The native file reader needs no write permissions on the NAS, camera share mounts or privileged containers. Original recordings stay on the file server.
+**Feel like you have a hundred different camera systems, but somehow they all manage to save recordings to your NAS?**
+
+Browse and play all those recordings in one viewer. Point it at each camera’s folder over SMB or NFS, set the filename pattern, and you’re ready to go.
+
+This Ruby application reads SMB 2/3 and NFS 3 or 4.0 shares directly from Docker. **Access is read-only.** The native file reader needs no write permissions on the NAS, camera share mounts or privileged containers. Original recordings stay on the file server.
 
 Search the archive by filename and filter by camera, date or file type. Play recordings in sequence, seek within supported files and optionally let viewers download originals. Each camera defaults to original playback. You can enable FFmpeg conversion separately for cameras that need it. A fresh installation has no users, sample cameras or default password.
 
@@ -373,7 +377,7 @@ docker build -f dockerbuild/Dockerfile --target test -t nvrviewer:test .
 docker run --rm --tmpfs /tmp nvrviewer:test
 ```
 
-With Python Playwright and Chromium installed, run `python3 app/test/recordings_browser.py` for offline browser tests of infinite scroll, collapsible days, date labels and preview request counts. The browser tests simulate transport responses.
+With Python Playwright and Chromium installed, run `python3 app/test/login_browser.py` to check progress and error messages during setup, sign-in and two-factor verification. Run `python3 app/test/recordings_browser.py` to check infinite scroll, collapsible days, date labels and preview request counts. Both browser tests simulate transport responses offline.
 
 The test image uses Minitest and synthetic FFmpeg recordings to check access control, recovery, file and network boundaries, WebSockets, timestamps and previews. See [Testing with network shares](docs/storage.md#testing-with-network-shares) for integration tests. This is a development build. The [App-Base review](docs/app-base.md) lists outstanding checks before production use.
 

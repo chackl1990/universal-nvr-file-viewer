@@ -16,9 +16,13 @@
       <label>New password · at least 10 characters<input type="password" name="password" minlength="10" autocomplete="new-password" maxlength="256" required></label>
       <label>Confirm password<input type="password" name="confirm" autocomplete="new-password" required></label>
       <label>Time zone<input name="timezone" value="Europe/Vienna" required></label>
-      <button class="primary">Create account <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+      <button class="primary">
+        <span aria-live="polite" data-pending="Creating account…">Create account</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+      </button>
     </fieldset>
-    <p role="alert">Enable JavaScript to sign in securely.</p>
+    <p role="alert"></p>
+    <noscript><p role="alert">Enable JavaScript to create the administrator account.</p></noscript>
   </form>
 </main>
 </body></html>
