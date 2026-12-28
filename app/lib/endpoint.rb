@@ -1,25 +1,23 @@
 # frozen_string_literal: true
 
-require 'uri'
+require 'ipaddr'
 
 module NVR
-  # This URL supplies the installation link and local certificate name.
-  # A proxy can forward other browser names and ports to the same listener.
+  # Docker publishes the port on the host address. Puma listens on the
+  # container network so the same port also works for the loopback probe.
   class Endpoint
-    attr_reader :host, :port, :origin, :listener
+    attr_reader :port, :origin
 
     def initialize(env = ENV)
-      @port = Integer(env.fetch('NVR_PORT', '3000'), 10)
-      raw = env.fetch('NVR_ORIGIN', "https://10.0.0.10:#{@port}").delete_suffix('/')
-      uri = URI.parse(raw)
-      unless uri.is_a?(URI::HTTPS) && uri.hostname && (1..65_535).cover?(uri.port) &&
-             (1..65_535).cover?(@port) && @port != 3100 &&
-             raw.match?(%r{\Ahttps://(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::\d+)?\z})
-        raise ArgumentError, 'Use an HTTPS URL without a path for NVR_ORIGIN or leave it unset. NVR_PORT must be 1–65535 except 3100.'
+      raw = env.fetch('NVR_PORT', '3000')
+      unless /\A[1-9][0-9]{0,4}\z/.match?(raw) && raw.to_i <= 65_535
+        raise ArgumentError, 'NVR_PORT must be a port number from 1 to 65535.'
       end
-      @host = uri.hostname.downcase
-      @origin = "https://#{uri.host.downcase}" + (uri.port == 443 ? '' : ":#{uri.port}")
-      @listener = "https://#{uri.host.downcase}:#{@port}"
+      @port = raw.to_i
+      host = env.fetch('NVR_BIND', '10.0.0.10')
+      raise ArgumentError, 'NVR_BIND must be a single IP address.' if host.include?('/')
+      ip = IPAddr.new(host)
+      @origin = "http://#{ip.ipv6? ? "[#{ip}]" : ip}" + (port == 80 ? '' : ":#{port}")
     end
   end
 end

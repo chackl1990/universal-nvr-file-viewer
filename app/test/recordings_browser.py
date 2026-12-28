@@ -10,7 +10,6 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 PUBLIC = Path(__file__).resolve().parents[1] / "public"
-ORIGIN = "https://viewer.test"
 
 # Only the two transports are simulated. Exercise the archive's actual DOM,
 # IntersectionObservers, binary WebSocket message handler and update timers.
@@ -33,7 +32,8 @@ CHANNEL = """
     retained() { return this.images().filter(n=>this.original.includes(n)).length; }
   };
   window.WebSocket = class {
-    constructor() {
+    constructor(url) {
+      test.socket = String(url);
       test.tick = type => this.onmessage({data:new TextEncoder().encode(
         JSON.stringify({v:1,type,active:true,connection:'test'})).buffer});
       queueMicrotask(()=>test.tick('hello'));
@@ -89,7 +89,10 @@ def decoded(page, count):
 
 
 def check(page, mode):
-    page.goto(f"{ORIGIN}/?{mode}#archive")
+    # Test plain HTTP on a non-localhost origin and HTTPS from an external proxy.
+    scheme, ws = ("https", "wss") if mode == "dates" else ("http", "ws")
+    page.goto(f"{scheme}://viewer.test/?{mode}#archive")
+    assert page.evaluate("fixture.socket") == f"{ws}://viewer.test/live"
     if mode == "player":
         page.locator(".clip").first.click()
         page.get_by_text("Playback failed.", exact=False).wait_for()

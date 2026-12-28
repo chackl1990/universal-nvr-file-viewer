@@ -5,7 +5,7 @@ require 'tempfile'
 require 'zlib'
 
 module NVR
-  # The supervisor is the only writer. All paths stay relative to the
+  # The Ruby service is the only writer. All paths stay relative to the
   # verified directory handle, even if its mount point is replaced.
   class LogFiles
     DAILY = /\A(?:nvr-)?(\d{4}-\d{2}-\d{2})\.log(\.gz)?\z/

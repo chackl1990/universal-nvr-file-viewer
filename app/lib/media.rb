@@ -32,44 +32,42 @@ module NVR
       @slots.empty?
     end
 
-    def stream(response, reply, params, &access)
+    def stream(reply, params, &access)
       camera, file = access.call
       meta = metadata(file, params)
-      return reply.json(meta) if meta[:status] == 416
-
-      response.chunked = true
-      body(response, camera, file, meta, access, reply)
+      # The service worker reads the range status from the encrypted metadata.
+      frames = meta[:status] == 416 ? [reply.json(meta)] : body(camera, file, meta, access, reply)
+      [200, headers('application/octet-stream'), frames]
     end
 
-    def native(response, params, &access)
+    def native(params, &access)
       camera, file = access.call
       meta = metadata(file, params)
-      response.status = meta[:status]
-      response['Cache-Control'] = 'no-store'
-      response['X-Content-Type-Options'] = 'nosniff'
-      response['Content-Type'] = meta.fetch(:mime, 'application/octet-stream')
-      response['Accept-Ranges'] = params['mode'] == 'convert' ? 'none' : 'bytes'
-      if response.status == 416
-        response['Content-Range'] = "bytes */#{file.size}"
-        response['Content-Length'] = '0'
-        return response.body = ''
+      fields = headers(meta.fetch(:mime, 'application/octet-stream'))
+      fields['accept-ranges'] = params['mode'] == 'convert' ? 'none' : 'bytes'
+      if meta[:status] == 416
+        fields['content-range'] = "bytes */#{file.size}"
+        fields['content-length'] = '0'
+        return [416, fields, []]
       end
       if params['mode'] == 'download' || meta[:mime] == 'application/octet-stream'
-        response['Content-Disposition'] = attachment(file)
+        fields['content-disposition'] = attachment(file)
       end
       if meta[:length]
-        response['Content-Length'] = meta[:length].to_s
-        if response.status == 206
+        fields['content-length'] = meta[:length].to_s
+        if meta[:status] == 206
           last = meta[:start] + meta[:length] - 1
-          response['Content-Range'] = "bytes #{meta[:start]}-#{last}/#{file.size}"
+          fields['content-range'] = "bytes #{meta[:start]}-#{last}/#{file.size}"
         end
-      else
-        response.chunked = true
       end
-      response.body = body(response, camera, file, meta, access)
+      [meta[:status], fields, body(camera, file, meta, access)]
     end
 
     private
+
+    def headers(mime)
+      { 'content-type' => mime, 'cache-control' => 'no-store', 'x-content-type-options' => 'nosniff' }
+    end
 
     def metadata(file, params)
       return { status: 200, mime: 'video/mp4' } if params['mode'] == 'convert'
@@ -88,18 +86,18 @@ module NVR
       "attachment; filename=\"recording.#{ext}\"; filename*=UTF-8''#{name}"
     end
 
-    def body(response, camera, file, meta, access, reply = nil)
+    def body(camera, file, meta, access, reply = nil)
       transcode = !meta.key?(:length)
-      lambda do |out|
+      Enumerator.new do |out|
         limit(@slots) do
           LOG.debug(transcode ? :conversion_started : :media_started)
-          out.write(reply.json(meta)) if reply
+          out << reply.json(meta) if reply
           sent = 0
           send_bytes = lambda do |bytes|
             access.call # Recheck the session and camera grant for each outgoing chunk.
             sent += bytes.bytesize
             raise IOError if !transcode && sent > meta[:length]
-            out.write(reply ? reply.frame(bytes) : bytes)
+            out << (reply ? reply.frame(bytes) : bytes)
           end
           if transcode
             limit(@encoder) { convert(camera, file, &send_bytes) }
@@ -107,11 +105,10 @@ module NVR
             Storage.open(camera) { |source| source.read(file.path, meta[:start], meta[:length], &send_bytes) }
           end
           raise IOError unless (transcode ? sent.positive? : sent == meta[:length])
-          out.write(reply.frame('')) if reply
+          out << reply.frame('') if reply
           LOG.debug(:media_completed)
         end
       rescue ThreadError, Invalid, SystemCallError, IOError, Auth::Error => e
-        response.keep_alive = false
         case e
         when ThreadError then LOG.warn(:media_busy)
         when Errno::EPIPE, Errno::ECONNRESET then LOG.debug(:media_closed)
@@ -119,7 +116,7 @@ module NVR
         when Auth::Error, Invalid then LOG.debug(:media_unavailable)
         else LOG.warn(transcode ? :conversion_failed : :media_failed, e)
         end
-        # Do not let WEBrick finish a truncated HTTP chunked response.
+        # Propagate the error so Puma closes the incomplete response.
         raise IOError, 'Media transfer interrupted.'
       end
     end

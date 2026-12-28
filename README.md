@@ -16,19 +16,21 @@ Search the archive by filename and filter by camera, date or file type. Play rec
 
 ### Container architecture
 
-![Caddy forwards HTTPS requests to Ruby. The native reader accesses the NAS, and FFmpeg handles previews and optional conversion.](docs/container.svg)
+![Puma serves the Ruby application over HTTP. The native reader accesses the NAS, and FFmpeg handles previews and optional conversion.](docs/container.svg)
 
-Caddy and Ruby run as separate processes in the same container. Ruby keeps the recording index in memory and streams original files from the NAS. Only previews and application data persist under `./data` on the host. See [Landlock profiles](docs/landlock.md) and [read-only storage](docs/storage.md).
+One container runs the Ruby app directly on Puma. The app keeps the recording index in memory, starts read-only NAS readers as needed and streams original files from the NAS. Only previews and application data persist under `./data` on the host. See [Landlock profiles](docs/landlock.md) and [read-only storage](docs/storage.md).
 
 ## Quick start on the LAN
 
 Follow these steps for a **new Linux installation**. If you already have accounts or camera settings, go to [Upgrade an existing installation](#upgrade-an-existing-installation).
 
-One container includes Ruby, Caddy, FFmpeg and the read-only storage reader. Open **`https://<server-ip>:3000/setup`** using the LAN address of your Docker host. See [LAN address examples](#3-configure-the-lan-address) or [change the IP address after installation](#change-the-ip-address-after-installation).
+Open **`http://<server-ip>:3000/setup`** using the LAN address of your Docker host. See [LAN address examples](#3-configure-the-lan-address) or [change the IP address after installation](#change-the-ip-address-after-installation).
+
+**Use direct HTTP only on an isolated, trusted network.** Anyone who can monitor the connection can read session cookies and video streams. An active attacker can also replace the sign-in page. For access across other networks, [terminate HTTPS at a trusted reverse proxy](docs/http.md#trusted-reverse-proxies) and protect the HTTP connection to Puma.
 
 ### 1. Check the Docker host
 
-Use a Linux host with a stable private IP address, Docker Engine and Docker Compose **v2.24.4 or newer**. Install [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/) for your distribution if necessary. The host scripts require Bash and `flock` from `util-linux`. Use OpenSSL to verify the certificate. Use a modern browser with JavaScript enabled. Playback and downloads also work when service workers are unavailable.
+Use a Linux host with a stable private IP address, Docker Engine and Docker Compose **v2.24.4 or newer**. Install [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/) for your distribution if necessary. The host scripts require Bash and `flock` from `util-linux`. The HTTP check below uses `curl`. Use a modern browser with JavaScript enabled. Playback and downloads also work when service workers are unavailable.
 
 Run these commands on the Docker host using an account authorized to manage Docker.
 
@@ -95,16 +97,16 @@ These addresses are examples. Use the row that matches your server or substitute
 
 | Docker host (`NVR_BIND`) | First setup | Sign in |
 | --- | --- | --- |
-| `192.168.1.50` | `https://192.168.1.50:3000/setup` | `https://192.168.1.50:3000/` |
-| `192.168.178.20` | `https://192.168.178.20:3000/setup` | `https://192.168.178.20:3000/` |
-| `10.20.30.40` | `https://10.20.30.40:3000/setup` | `https://10.20.30.40:3000/` |
-| `172.16.5.20` | `https://172.16.5.20:3000/setup` | `https://172.16.5.20:3000/` |
+| `192.168.1.50` | `http://192.168.1.50:3000/setup` | `http://192.168.1.50:3000/` |
+| `192.168.178.20` | `http://192.168.178.20:3000/setup` | `http://192.168.178.20:3000/` |
+| `10.20.30.40` | `http://10.20.30.40:3000/setup` | `http://10.20.30.40:3000/` |
+| `172.16.5.20` | `http://172.16.5.20:3000/setup` | `http://172.16.5.20:3000/` |
 
-- **Address and port.** For access by IP, leave `NVR_ORIGIN` unset. Compose builds the HTTPS address from `NVR_BIND` and `NVR_PORT`. Port 3100 is reserved for Ruby.
-- **Optional DNS name.** Point the name at the Docker host and set `NVR_ORIGIN=https://camera.home.arpa:3000` using your own name and port. Keep `NVR_BIND` set to the host IP. Open `https://camera.home.arpa:3000/setup` using that name.
-- **Firewall.** Allow the selected port from the intended LAN over TCP for HTTPS and UDP for HTTP/3. Clients can fall back to HTTP/2 or HTTP/1.1 over TCP. Keep the service private.
-- **Direct clients.** Leave `NVR_TRUSTED_PROXIES=` empty. The bundled Caddy service requires no entry. Adding your PC or LAN here makes the app expect forwarding headers from ordinary browsers.
-- **External reverse proxy.** Leave `NVR_ORIGIN` unset for LAN IP access alongside the proxy. The viewer accepts any forwarded hostname. External port 443 can forward to HTTPS port 3000. Preserve the browser's `Host` and `Origin` and list only [trusted proxy addresses](docs/http3.md#trusted-reverse-proxies) in `NVR_TRUSTED_PROXIES`. Follow the [YouShallNotPass example](docs/http3.md#youshallnotpass) for certificate verification and WebSockets.
+- **Address and port.** Compose publishes `NVR_PORT` on `NVR_BIND`. If you change the port, use the new number in the URLs above.
+- **Optional DNS name.** Point the name at the Docker host. Keep `NVR_BIND` set to the host IP. You can then open a URL such as `http://camera.home.arpa:3000/setup`. No hostname setting is needed.
+- **Firewall.** Allow the selected TCP port only from intended clients. The viewer uses HTTP/1.1 and WebSockets on the same port.
+- **Direct clients.** Leave `NVR_TRUSTED_PROXIES=` empty. Adding your PC or LAN here makes the app expect forwarding headers from ordinary browsers.
+- **External reverse proxy.** Use an HTTP upstream such as `http://192.168.1.50:3000`. Preserve `Host` and `Origin`, forward WebSocket upgrades and configure [trusted proxy addresses and headers](docs/http.md#trusted-reverse-proxies).
 
 ### 4. Install and start the viewer
 
@@ -118,9 +120,9 @@ docker compose -f compose.yaml -f dockerbuild/compose.maintenance.yaml config --
 bash install.sh
 ```
 
-If the build needs a local certificate authority, supply the absolute path to a trusted PEM CA bundle with `NVR_BUILD_CA=/path/to/ca-bundle.pem bash install.sh`. The same option applies to `upgrade.sh`. This bundle is for build-time HTTPS connections. Caddy creates a separate CA for the viewer when the service starts.
+If the build needs a local certificate authority, supply the absolute path to a trusted PEM CA bundle with `NVR_BUILD_CA=/path/to/ca-bundle.pem bash install.sh`. The same option applies to `upgrade.sh`. This bundle is for build-time HTTPS connections.
 
-The script builds the image and checks the configured origin, trusted proxy list and Landlock web profile. It prepares [the host data directories](#private-data-on-the-host) and initializes the installation in a temporary container with networking disabled. Initialization creates the installation marker, encryption key and initial state. The script waits up to 180 seconds for the normal service to become healthy and prints the command for requesting the setup token. Wait until step 7 to request the token itself.
+The script builds the image and checks the configured port, trusted proxy list and Landlock web profile. It prepares [the host data directories](#private-data-on-the-host) and initializes the installation in a temporary container with networking disabled. Initialization creates the installation marker, encryption key and initial state. The script waits up to 180 seconds for the normal service to become healthy and prints the command for requesting the setup token. Wait until step 7 to request the token itself.
 
 ### 5. Verify the service and Landlock
 
@@ -130,7 +132,7 @@ docker compose exec -T app /app/bin/probe
 docker compose exec -T app /app/bin/landlock --abi
 ```
 
-The service should report `healthy`. The health check verifies the Ruby workers and makes a certificate-verified HTTPS request through Caddy. It exits silently on success. Docker checks every three seconds during startup and once a minute after startup. Three consecutive failures mark the container unhealthy. If startup fails, inspect `docker compose logs --tail=100 app` and [troubleshoot the installation](#troubleshooting).
+The service should report `healthy`. The health check requests `/ready` over HTTP from inside the container to verify Puma and the Ruby workers. This endpoint accepts only loopback connections. It exits silently on success. Docker checks every three seconds during startup and once a minute after startup. Three consecutive failures mark the container unhealthy. If startup fails, inspect `docker compose logs --tail=100 app` and [troubleshoot the installation](#troubleshooting).
 
 The last command reports the Landlock ABI available inside the container. If the installer stopped after building the image, you can check the ABI without mounting application data.
 
@@ -146,18 +148,15 @@ docker run --rm --network none nvrviewer:local /app/bin/landlock --abi
 
 For an isolated compatibility test on an unsupported kernel, explicitly set `NVR_LANDLOCK=auto` in `.env`. **This permits startup without Landlock process isolation on ABI 0–2.** On supported kernels, `auto` still enforces the profiles. A failed rule installation stops startup in either mode. See [host requirements and compatibility mode](docs/landlock.md#check-the-deployment-host).
 
-### 6. Verify and trust the local certificate
+### 6. Check HTTP access
 
-Caddy creates a local certificate authority (CA). Export **only its public root certificate** on the Docker host. Choose a new output filename if the one below already exists.
+Run this command on a client in the private network. Substitute your Docker host address and port for direct HTTP, or use your proxy’s HTTPS URL with the same `/setup` path.
 
 ```sh
-docker compose exec -T app cat /tls/caddy/pki/authorities/local/root.crt > "$HOME/nvr-root.crt"
-openssl x509 -in "$HOME/nvr-root.crt" -noout -fingerprint -sha256
+curl --fail --show-error --silent --output /dev/null --write-out '%{http_code}\n' http://192.168.1.50:3000/setup
 ```
 
-1. Transfer `nvr-root.crt` over a trusted channel to each device that will use the viewer. Keep the private keys in the protected `./data/tls` directory.
-2. On each device, compare the certificate’s SHA-256 fingerprint with the value shown on the Docker host. Import the verified certificate into the browser or operating system’s trusted root store. Limit trust to the intended devices because this CA can issue certificates for other names.
-3. Open the **[first setup URL from step 3](#3-configure-the-lan-address)** for your server from the private network. Confirm that the address is correct and the browser shows no certificate warnings. See [Trust the local CA](docs/http3.md#trust-the-local-ca) for more detail.
+On a fresh installation the response should be `200`. Open the **[first setup URL from step 3](#3-configure-the-lan-address)** in the browser. Use `http://` for a direct connection. For an HTTPS proxy, use the same proxy URL you tested and verify the certificate before entering the token. See [HTTP and reverse proxies](docs/http.md) if the page fails to load.
 
 ### 7. Create the first administrator
 
@@ -189,31 +188,31 @@ Enter the token in **Setup token**, choose a username and an IANA time zone such
 
 ## Change the IP address after installation
 
-For an existing installation using `./data`, update `NVR_BIND` in `.env` to the new host IP. For direct IP access, remove any old `NVR_ORIGIN` override and leave `NVR_TRUSTED_PROXIES=` empty. If you use a DNS name, update its DNS record. Keep the existing `./data` directory and run these commands from the project root.
+For an existing installation using `./data`, update `NVR_BIND` in `.env` to the new host IP. For direct IP access, leave `NVR_TRUSTED_PROXIES=` empty. If you use a DNS name, update its DNS record. Keep the existing `./data` directory and run these commands from the project root.
 
 ```sh
 docker compose config --quiet
 docker compose up -d --force-recreate --wait app
-docker compose exec -T app printenv NVR_ORIGIN
+docker compose port app 3000
 ```
 
-Open the printed HTTPS address and sign in with your existing account. Caddy issues a certificate for the new address using the CA in `./data/tls`. If the old address still appears, check for exported shell variables overriding `.env`.
+Replace `3000` in the last command if you use a custom `NVR_PORT`. Open `http://` followed by the printed address and port, then sign in with your existing account. If the old address still appears, check for exported shell variables overriding `.env`.
 
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
-| Cannot bind the address or port | Confirm `NVR_BIND` appears in `ip -brief address`. Check for a port conflict and allow the selected TCP and UDP port on the LAN. |
-| Blank page behind a proxy or a startup error about matching ports | Update the source, remove the proxy URL from `.env` and run `bash upgrade.sh`. Open the [proxy example](docs/http3.md#youshallnotpass) to check headers, TLS and client addresses. |
-| Both `/` and `/setup` return 403 | For direct access, clear `NVR_TRUSTED_PROXIES`, remove legacy `NVR_TRUSTED_PROXY` and check shell overrides. Run `docker compose up -d --force-recreate --wait app` to apply the change. See [Fix a 403 on both pages](docs/http3.md#fix-a-403-on-both-pages). |
-| Certificate warning | Check the exact hostname or IP, port, device clock and verified CA fingerprint. Resolve warnings before entering credentials. |
+| Cannot bind the address or port | Confirm `NVR_BIND` appears in `ip -brief address`. Check for a port conflict and allow the selected TCP port from the intended client. |
+| Blank page, 502 or disconnected WebSocket behind a proxy | Use HTTP on the upstream port. Check [forwarded headers and WebSocket upgrades](docs/http.md#trusted-reverse-proxies). |
+| Both `/` and `/setup` return 403 | For direct access, clear `NVR_TRUSTED_PROXIES`, remove legacy `NVR_TRUSTED_PROXY` and check shell overrides. Run `docker compose up -d --force-recreate --wait app` to apply the change. See [Fix a 403 on both pages](docs/http.md#fix-a-403-on-both-pages). |
+| Browser attempts HTTPS on port 3000 | Check the URL with `curl` as in [step 6](#6-check-http-access). Review saved bookmarks and browser HTTPS policies. Use a separate LAN hostname or an HTTPS proxy if the old hostname requires HTTPS. |
 | Token unavailable, invalid or expired | Check `docker compose ps`. Use the running app container and request a fresh token. Only the newest token works. After setup, use `/` to sign in or follow [local recovery](docs/auth.md). |
 | Permission denied when requesting a token | Use the explicit Ruby command in step 7. Check access to the Docker daemon on the host and use the app’s configured user in the container. |
 | Installer or upgrade is already running | Wait for the other process to finish. Both scripts use `flock` to serialize changes. |
 | Installation stopped midway | Inspect the first error. If initialization completed, correct the startup issue and run `bash upgrade.sh` to validate and reuse that installation. If no state was created and the target is still empty, correct the error and retry the installer. Preserve partial data for diagnosis. |
 | Missing state or key | Verify the project directory, Docker context and matching `./data/state`, `./data/config` and `./data/keys`. Restore a consistent snapshot if needed. Never initialize over existing data. |
 | Data preparation fails | Check disk space, ownership and permissions. Keep the private directories free of symbolic links, hard links and unrelated files. Avoid recursive permission changes. |
-| Playback asks for an active service worker or the browser cannot find a download | Run the upgrade script, hard-reload the tab and verify the [local CA](#6-verify-and-trust-the-local-certificate). The current player can stream over authenticated HTTPS. Forward `/stream/*`, `/challenge` and `/request` to Caddy if using another proxy. Disable proxy caching for these routes. |
+| Playback asks for an active service worker or the browser cannot find a download | Upgrade the viewer and hard-reload the tab. Direct HTTP playback and downloads use session-bound streams. Forward `/stream/*`, `/challenge` and `/request` to Puma and disable proxy caching. |
 | Playback fails for one camera | Check **Cameras → Edit → Playback**, try **Compatibility mode** in the player and review [container logs](docs/logging.md). |
 | No recordings or incorrect times | Check NAS permissions, protocol version, folder, extension list, filename pattern and time zone. Repeat **Test connection and timestamp**. |
 
@@ -223,14 +222,16 @@ Run `upgrade.sh` from the **updated project directory**. It preserves existing d
 
 ### 1. Prepare for the upgrade
 
-Record your current release, Docker context and Compose project name. Preserve `.env` and take a consistent snapshot with the existing version before replacing files. For an installation already using `./data`, follow [Backup and recovery](#backup-and-recovery). For a legacy installation, use the backup commands included with that version and snapshot its named volumes with the service stopped. Keep the previous source or release package for recovery. If you previously used two containers, review [HTTPS, proxy networks and migration](docs/http3.md#migrating-from-the-two-container-deployment) first.
+Record your current release, Docker context and Compose project name. Preserve `.env` and take a consistent snapshot with the existing version before replacing files. For an installation already using `./data`, follow [Backup and recovery](#backup-and-recovery). For a legacy installation, use the backup commands included with that version and snapshot its named volumes with the service stopped. Keep the previous source or release package for recovery.
+
+**Switching from direct HTTPS.** Puma serves plain HTTP on the configured TCP port. Before restarting, restrict access to the trusted LAN or proxy. Change existing proxy upstreams to `http://`, keep client-facing HTTPS at the proxy if applicable and close any old UDP firewall rule for the viewer. Keep any old certificate directories and volumes private for rollback. The app no longer mounts or manages them. See [migration notes](docs/http.md#upgrading-from-https).
 
 Keep the same project name throughout. The default is `nvrviewer`. If you previously used a custom `-p` name, set `COMPOSE_PROJECT_NAME` to that value for the script and subsequent Compose commands. Use the same Docker daemon that owns the existing deployment.
 
 ### 2. Update the source files
 
 - **Git installation.** Review `git status`, preserve your local changes and run `git pull --ff-only` on your deployment branch.
-- **ZIP installation.** Extract the release into a temporary directory, check its contents, then update the project files in place. Include hidden build files. Preserve the existing `.env` and the entire `./data` directory. Avoid synchronization options that delete files missing from the archive.
+- **ZIP installation.** Extract the release into a temporary directory and check its contents. Replace the old `app/`, `dockerbuild/` and `docs/` directories as units so obsolete scripts stay out of the new image. Update the root project files, including `.env.example`. Preserve the existing `.env` and the entire `./data` directory. Avoid synchronization options that delete files missing from the archive.
 
 Compare `.env` with the new `.env.example` and review the LAN and Landlock settings. For a first migration from named volumes, leave `./data` absent or completely empty until the upgrade script runs.
 
@@ -244,11 +245,11 @@ docker compose exec -T app /app/bin/probe
 
 The script builds and checks the new image before stopping the old service. It adds the private `./data/logs` directory to installations that predate file logging. Run the script even when daily logging is disabled. It checks the existing installation, creates and verifies an offline backup, then starts the new service and waits up to 180 seconds for it to become healthy. It refuses to stop a container using a different data path from the one selected for this upgrade.
 
-**Migration from named volumes.** If the host data directory is empty, the script can migrate the previous project’s volumes. With the default project name these are `nvrviewer_data`, `nvrviewer_config`, `nvrviewer_keys`, `nvrviewer_tls` and `nvrviewer_backups`. The data, configuration and key volumes are required. The migration mounts the old volumes read-only, copies the files into a temporary directory on the host and verifies the installation before moving files into place. The old volumes remain intact. Allow enough space for the copied files and the backup. Keep the originals until you have verified the new deployment and its backups.
+**Migration from named volumes.** If the host data directory is empty, the script can migrate the previous project’s volumes. With the default project name these are `nvrviewer_data`, `nvrviewer_config`, `nvrviewer_keys` and `nvrviewer_backups`. The data, configuration and key volumes are required. The migration mounts the old volumes read-only, copies the files into a temporary directory on the host and verifies the installation before moving files into place. The old volumes remain intact. Allow enough space for the copied files and the backup. Keep the originals until you have verified the new deployment and its backups.
 
 ### 4. Verify or recover
 
-Hard-reload open tabs once after upgrading to replace older player scripts. If the CA changed, verify and trust the new root. Sign in with an existing account and check the cameras, playback, permissions and active Landlock ABI. Verify that new thumbnails appear under `./data/cams`.
+Hard-reload open tabs once after upgrading to replace older player scripts. When switching to HTTP, update bookmarks. Browsers keep old `Secure` cookies off HTTP connections. You can remove these cookies from the site settings. Sign in with an existing account and check the cameras, playback, permissions and active Landlock ABI. Verify that new thumbnails appear under `./data/cams`.
 
 If the upgrade stops, inspect the first error, `docker compose ps --all` and `docker compose logs --tail=100 app`.
 
@@ -290,7 +291,7 @@ Under **Cameras → Edit → Playback**, choose the default for each camera.
 
 The viewer reads video bytes directly from the read-only NAS share. It creates no video files in `/tmp` or `/data`, and the page never assembles a complete video in JavaScript. The reader, decoder and browser use streaming buffers. In the player, **Download original** saves the unchanged recording with its original filename, even during compatibility playback. The button requires download permission. The server allows four simultaneous transfers and verifies permissions for each block. Users with playback access can still capture the video they receive.
 
-When available, the service worker handles playback over the encrypted message channel. If it is unavailable, the player requests a session-bound HTTPS stream. Downloads always use this native browser mechanism. The temporary URL is valid only for the current session, IP, recording and operation. It expires after 90 seconds for starting a download or one hour for playback and seeking. If it expires, reopen the recording. Keep the HTTPS origin trusted. No file server path or NAS credential appears in the URL.
+On a LAN HTTP connection, the browser plays video directly from a session-bound stream. In a secure browser context, an active service worker can also handle playback over the encrypted message channel. Downloads always use the native stream. The temporary URL is valid only for the current session, IP, recording and operation. It expires after 90 seconds for starting a download or one hour for playback and seeking. If it expires, reopen the recording. No file server path or NAS credential appears in the URL.
 
 ### JPEG previews
 
@@ -300,14 +301,13 @@ When available, the service worker handles playback over the encrypted message c
 
 ## Administration and deployment
 
-[Accounts, TOTP, IP rules and recovery](docs/auth.md) · [WebSockets and edit locks](docs/live.md) · [Container logs](docs/logging.md) · [HTTPS and HTTP/3](docs/http3.md) · [App-Base v22 review](docs/app-base.md)
+[Accounts, TOTP, IP rules and recovery](docs/auth.md) · [WebSockets and edit locks](docs/live.md) · [Container logs](docs/logging.md) · [HTTP and reverse proxies](docs/http.md) · [App-Base v22 review](docs/app-base.md)
 
 | Variable in `.env` | Default | Purpose |
 | --- | --- | --- |
-| `NVR_BIND` | See [`.env.example`](.env.example) | [Docker host LAN address](#3-configure-the-lan-address) for TCP and UDP |
-| `NVR_PORT` | `3000` | HTTPS port on the host and in the container |
-| `NVR_ORIGIN` | `https://<NVR_BIND>:<NVR_PORT>` | Optional HTTPS URL without a path for the installation link and local certificate. Does not limit incoming hostnames or change the listener port. |
-| `NVR_TRUSTED_PROXIES` | Empty | Comma-separated [trusted proxy IPs or CIDRs](docs/http3.md#trusted-reverse-proxies), e.g. `192.168.1.5,172.16.8.0/28,fd42:20::/64` |
+| `NVR_BIND` | See [`.env.example`](.env.example) | [Docker host LAN address](#3-configure-the-lan-address) |
+| `NVR_PORT` | `3000` | TCP port for HTTP and WebSockets on the host and in the container |
+| `NVR_TRUSTED_PROXIES` | Empty | Comma-separated [trusted proxy IPs or CIDRs](docs/http.md#trusted-reverse-proxies), e.g. `192.168.1.5,172.16.8.0/28,fd42:20::/64` |
 | `NVR_LANDLOCK` | `required` | Require Landlock enforcement. Explicit `auto` permits operation without Landlock on unsupported kernels. |
 | `NVR_MAX_FILES` | `50000` | Maximum recordings indexed per camera, up to 64 cameras. Allow enough RAM for the index. |
 | `NVR_THUMBNAIL_TIMEOUT` | `300` | Seconds per FFmpeg preview run, from 1 to 3600 |
@@ -316,7 +316,7 @@ When available, the service worker handles playback over the encrypted message c
 | `NVR_LOG_RETENTION_DAYS` | `30` | Days to keep [daily logs and archives](docs/logging.md), including today. Only active when file logging is enabled. |
 | `NVR_DAILY_WRITE_MIB` | `1024` | Daily process write volume in MiB that triggers a warning on the System page |
 
-Apply changes with `docker compose up -d --wait app`. The old `NVR_TEMP_BYTES` setting can be removed from existing installations. One conversion and one preview can run concurrently. Restrict the storage servers and camera network to trusted systems. The internal Ruby listener stays on container loopback. NaCl Box message encryption relies on trusted delivery of the scripts and public key.
+Apply changes with `docker compose up -d --wait app`. The old `NVR_TEMP_BYTES` setting can be removed from existing installations. One conversion and one preview can run concurrently. Restrict the storage servers and camera network to trusted systems. NaCl Box message encryption relies on trusted delivery of the scripts and public key.
 
 ### Idle resource use
 
@@ -337,7 +337,6 @@ The service uses bind mounts under `./data` next to `compose.yaml`. Fresh instal
 | `./data/logs` | `/data/logs` | Optional [daily container logs](docs/logging.md) and gzip archives |
 | `./data/config` | `/config` | Installation marker |
 | `./data/keys` | `/keys` | Encryption key, read-only during normal operation |
-| `./data/tls` | `/tls` | Caddy certificates and private CA keys |
 | `./data/backups` | `/backups` | Encrypted backups, mounted only for offline maintenance |
 
 Keep `./data` outside public web directories, Git and release archives. Private JPEGs are readable as ordinary files. Encrypt host storage, restrict access to Docker and keep the original file permissions. Camera recordings remain on the NAS.
@@ -380,4 +379,4 @@ The test image uses Minitest and synthetic FFmpeg recordings to check access con
 
 ## License
 
-The application uses the [MIT license](LICENSE). The bundled [TweetNaCl.js 1.0.3](docs/TweetNaCl.LICENSE) comes from the `tweetnacl` npm package. The image includes Caddy from the official Caddy image. Debian provides Ruby, FFmpeg, Samba, libnfs and the other runtime packages with their respective licenses under `/usr/share/doc`.
+The application uses the [MIT license](LICENSE). The bundled [TweetNaCl.js 1.0.3](docs/TweetNaCl.LICENSE) comes from the `tweetnacl` npm package. Debian provides Ruby, Puma, Rack, FFmpeg, Samba, libnfs and the other runtime packages with their respective licenses under `/usr/share/doc`.

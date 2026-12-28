@@ -2,33 +2,28 @@
 
 require 'minitest/autorun'
 require 'tmpdir'
+require 'rack/mock_request'
 require_relative '../lib/store'
 require_relative '../lib/web'
 
 class ClientIPTest < Minitest::Test
   ClientIP = NVR::ClientIP
   PROXIES = ' 192.0.2.10 , 192.0.2.32/28, 2001:db8:de::/48 '
-  Request = Struct.new(:path, :peeraddr, :headers, :request_method, :body) do
-    def [](name)
-      headers[name]
-    end
-
-    def cookies
-      []
-    end
-  end
-
   def setup
     @clients = ClientIP.new('NVR_TRUSTED_PROXIES' => PROXIES)
   end
 
-  def test_backend_accepts_only_local_caddy_and_requires_peer_header
+  def test_direct_socket_peer_and_private_readiness
     assert_raises(ClientIP::Rejected) { resolve(nil) }
-    assert_raises(ClientIP::Rejected) { resolve('10.0.0.1', socket: '10.0.0.5') }
-    assert_equal '192.0.2.1', resolve('::ffff:192.0.2.1', socket: '::1')
-    assert_equal '192.0.2.1', resolve('192.0.2.1', socket: '::ffff:127.0.0.1')
-    assert_nil @clients.resolve(request('/ready', nil))
-    assert_raises(ClientIP::Rejected) { @clients.resolve(request('/ready', nil, socket: '10.0.0.5')) }
+    assert_equal '192.0.2.1', resolve('::ffff:192.0.2.1')
+    assert_equal '::1', resolve('::1')
+    library = Struct.new(:healthy?, :version, :preview_version).new(true, 0, 0)
+    web = ClientIP.stub(:new, @clients) { NVR::Web.new(nil, nil, library) }
+    assert_equal 404, send_request(web, request('/ready', '192.0.2.10', '127.0.0.1')).status
+    assert_equal 404, send_request(web, request('/ready', '10.0.0.5')).status
+    assert_equal 'OK', send_request(web, request('/ready', '::ffff:127.0.0.1')).body
+    library[0] = false
+    assert_equal 503, send_request(web, request('/ready', '::1')).status
   end
 
   def test_untrusted_peer_cannot_choose_its_identity
@@ -120,7 +115,7 @@ class ClientIPTest < Minitest::Test
     end
   end
 
-  def test_encrypted_posts_work_on_each_matching_https_host
+  def test_encrypted_posts_use_the_browser_scheme_only_for_trusted_proxies
     logouts = 0
     auth = Object.new
     auth.define_singleton_method(:logout) { |_ticket| logouts += 1 }
@@ -129,10 +124,17 @@ class ClientIPTest < Minitest::Test
       response = post(web, '203.0.113.8', 'logout', {}, host: host)
       assert_equal 200, response.status
       assert_includes response['set-cookie'], 'Max-Age=0'
+      assert_match(/\A__Host-nvr_session=.*; Secure/, response['set-cookie'])
     end
-    direct = post(web, nil, 'logout', {}, host: '192.168.10.22:3000', peer: '192.168.10.31')
-    assert_equal 200, direct.status
-    assert_equal 3, logouts
+    host = '192.168.10.22:3000'
+    peer = '192.168.10.31'
+    assert_equal 403, post(web, nil, 'logout', {}, host: host, peer: peer, proto: 'https').status
+    [nil, 'https'].each do |proto|
+      direct = post(web, nil, 'logout', {}, host: host, origin: "http://#{host}", peer: peer, proto: proto)
+      assert_equal 200, direct.status
+      assert_match(/\Anvr_session=; Path=\/; HttpOnly; SameSite=Strict; Max-Age=0\z/, direct['set-cookie'])
+    end
+    assert_equal 4, logouts
   end
 
   def test_foreign_origins_never_reach_actions_or_websocket_upgrades
@@ -141,14 +143,14 @@ class ClientIPTest < Minitest::Test
     foreign = 'other.example.test'
     forwarded = '203.0.113.8'
     socket = request('/live', '192.0.2.10', forwarded)
-    socket.headers.merge!('host' => host, 'origin' => "https://#{host}", 'upgrade' => 'websocket',
-                          'connection' => 'Upgrade', 'sec-websocket-version' => '13',
-                          'sec-websocket-key' => Base64.strict_encode64(SecureRandom.random_bytes(16)))
-    assert_equal 101, send_request(web, socket).status
+    socket.merge!('HTTP_HOST' => host, 'HTTP_ORIGIN' => "https://#{host}", 'HTTP_UPGRADE' => 'websocket',
+                  'HTTP_CONNECTION' => 'Upgrade', 'HTTP_SEC_WEBSOCKET_VERSION' => '13',
+                  'HTTP_SEC_WEBSOCKET_KEY' => Base64.strict_encode64(SecureRandom.random_bytes(16)))
+    assert_equal 400, send_request(web, socket).status # Valid origin, mock socket cannot upgrade.
     [nil, "http://#{host}", "https://#{host}:8443", "https://#{foreign}"].each do |origin|
       response = post(web, forwarded, 'logout', {}, host: host, origin: origin, forwarded_host: foreign)
       assert_equal 403, response.status
-      socket.headers.merge!('origin' => origin, 'x-forwarded-host' => foreign)
+      socket.merge!('HTTP_ORIGIN' => origin, 'HTTP_X_FORWARDED_HOST' => foreign)
       assert_equal 403, send_request(web, socket).status
     end
   end
@@ -189,20 +191,18 @@ class ClientIPTest < Minitest::Test
     ClientIP.stub(:new, @clients) { NVR::Web.new(store, auth, nil) }
   end
 
-  def request(path, peer, forwarded = nil, real = nil, socket: '127.0.0.1')
-    headers = { 'host' => 'viewer.example.test', 'x-nvr-peer' => peer,
-                'x-nvr-forwarded' => forwarded, 'x-nvr-real' => real }
-    Request.new(path, [nil, nil, nil, socket], headers, 'GET')
+  def request(path, peer, forwarded = nil, real = nil)
+    Rack::MockRequest.env_for("http://viewer.example.test#{path}",
+      'REMOTE_ADDR' => peer, 'HTTP_HOST' => 'viewer.example.test', 'HTTP_X_FORWARDED_PROTO' => 'https',
+      'HTTP_X_FORWARDED_FOR' => forwarded, 'HTTP_X_REAL_IP' => real)
   end
 
-  def resolve(peer, forwarded = nil, real = nil, socket: '127.0.0.1')
-    @clients.resolve(request('/', peer, forwarded, real, socket: socket))
+  def resolve(peer, forwarded = nil, real = nil)
+    @clients.resolve(request('/', peer, forwarded, real))
   end
 
   def send_request(web, req)
-    response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
-    web.call(req, response)
-    response
+    Rack::MockResponse.new(*web.call(req))
   end
 
   def get_setup(web, forwarded)
@@ -210,21 +210,21 @@ class ClientIPTest < Minitest::Test
   end
 
   def post(web, forwarded, action, params, host: 'viewer.example.test', origin: "https://#{host}",
-           peer: '192.0.2.10', forwarded_host: nil)
+           peer: '192.0.2.10', forwarded_host: nil, proto: 'https')
     req = request('/challenge', peer, forwarded)
-    req.headers['host'] = host
-    req.headers['x-forwarded-host'] = forwarded_host if forwarded_host
-    req.headers['x-request'] = '1'
+    req['HTTP_HOST'] = host
+    req['HTTP_X_FORWARDED_PROTO'] = proto
+    req['HTTP_X_FORWARDED_HOST'] = forwarded_host if forwarded_host
+    req['HTTP_X_REQUEST'] = '1'
     challenge = JSON.parse(send_request(web, req).body)
     key = RbNaCl::PrivateKey.generate
     box = RbNaCl::Box.new(Base64.strict_decode64(challenge.fetch('key')), key)
     nonce = SecureRandom.random_bytes(24)
     request_body = JSON.generate(type: 'request', action: action, params: params, id: challenge.fetch('id'))
-    req.path = '/request'
-    req.request_method = 'POST'
-    req.body = key.public_key.to_bytes + nonce + box.encrypt(nonce, request_body)
-    req.headers.merge!('origin' => origin, 'content-type' => 'application/octet-stream',
-                       'content-length' => req.body.bytesize.to_s)
+    body = key.public_key.to_bytes + nonce + box.encrypt(nonce, request_body)
+    req.merge!('PATH_INFO' => '/request', 'REQUEST_METHOD' => 'POST', 'rack.input' => StringIO.new(body),
+               'HTTP_ORIGIN' => origin, 'CONTENT_TYPE' => 'application/octet-stream',
+               'CONTENT_LENGTH' => body.bytesize.to_s)
     send_request(web, req)
   end
 end

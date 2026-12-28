@@ -12,7 +12,7 @@ module NVR
     PING = 5
     CHECK = 10
     TTL = 30
-    Tab = Struct.new(:id, :session, :owner, :ip, :confirmed)
+    Tab = Struct.new(:id, :session, :owner, :ip, :confirmed, :socket)
     Lease = Struct.new(:tab, :rev, :token, :generation, :until_at, :challenge)
     STALE = 'Your editing session has expired. Reopen the record and review the changes.'
 
@@ -24,35 +24,40 @@ module NVR
     end
 
     # Web#call verifies exact Origin, proxy and method before dispatch.
-    def connect(req, res, ticket, ip)
-      key = req['sec-websocket-key'].to_s
-      unless req['upgrade'].to_s.downcase == 'websocket' &&
-             req['connection'].to_s.downcase.split(/\s*,\s*/).include?('upgrade') &&
-             req['sec-websocket-version'] == '13' && /\A[A-Za-z0-9+\/]{22}==\z/.match?(key)
-        res.status = 400
-        res.body = ''
-        return
+    def connect(env, ticket, ip)
+      key = env['HTTP_SEC_WEBSOCKET_KEY'].to_s
+      unless env['rack.hijack'].respond_to?(:call) && WebSocket::Driver.websocket?(env) &&
+             env['SERVER_PROTOCOL'] == 'HTTP/1.1' && !env['HTTP_TRANSFER_ENCODING'] && env['CONTENT_LENGTH'].to_i.zero? &&
+             env['HTTP_SEC_WEBSOCKET_VERSION'] == '13' && /\A[A-Za-z0-9+\/]{22}==\z/.match?(key)
+        return [400, {}, []]
       end
-      res.status = 101
-      res.upgrade!('websocket')
-      res['sec-websocket-accept'] = WebSocket::Driver::Hybi.generate_accept(key)
-      res.body = proc do |socket|
-        begin
-          tab = register(ticket, ip)
-          stream(socket, key, tab, ticket) if tab
-        rescue IOError, SystemCallError, JSON::ParserError, WebSocket::Driver::ProtocolError
-          # Never attempt an HTTP error response after a protocol upgrade.
-        ensure
-          disconnect(tab) if tab
-          res.keep_alive = false
-        end
+
+      # Claim a slot before upgrading. Each stream uses one Puma request thread.
+      tab = register(ticket, ip, env['rack.hijack'])
+      return [503, {}, []] unless tab
+
+      begin
+        stream(tab.socket, key, tab, ticket)
+      rescue IOError, SystemCallError, JSON::ParserError, WebSocket::Driver::ProtocolError
+        # Never attempt an HTTP error response after a protocol upgrade.
+      ensure
+        disconnect(tab)
+        tab.socket.close
       end
+      [-1, {}, []]
     end
 
-    # Called from a signal trap. Let each stream release its own locks before
-    # WEBrick joins the request threads on shutdown.
+    # Wake idle streams so their Puma threads release edit locks before exiting.
     def shutdown
-      @stopping = true
+      sockets = @lock.synchronize do
+        @stopping = true
+        @tabs.values.filter_map(&:socket)
+      end
+      sockets.each do |socket|
+        socket.shutdown
+      rescue IOError, SystemCallError
+        # The browser may have disconnected in the meantime.
+      end
     end
 
     def online?(session_id)
@@ -107,16 +112,18 @@ module NVR
       Digest::SHA256.hexdigest(ticket.to_s)
     end
 
-    def register(ticket, ip)
+    def register(ticket, ip, hijack = nil)
       session = @auth.session_id(ticket, ip)
       @lock.synchronize do
+        return if @stopping
+
         if session
           return if @tabs.values.count(&:session) >= 24 || @tabs.values.count { |t| t.session == session } >= 8
         else
           return if @tabs.values.count { |t| !t.session } >= 8
         end
         id = SecureRandom.hex(16)
-        @tabs[id] = Tab.new(id, session, fingerprint(ticket), ip, false)
+        @tabs[id] = Tab.new(id, session, fingerprint(ticket), ip, false, hijack&.call)
       end
     end
 
@@ -176,31 +183,28 @@ module NVR
       [current, rendered]
     end
 
-    # WEBrick writes the HTTP handshake. Discard the driver's equivalent
-    # response before connecting it to the upgraded, non-blocking socket.
+    # The driver writes both the HTTP handshake and subsequent WebSocket frames.
     class Wire
-      attr_accessor :output
       attr_reader :env
 
-      def initialize(key)
+      def initialize(socket, key)
+        @socket = socket
         @env = { 'HTTP_SEC_WEBSOCKET_VERSION' => '13', 'HTTP_SEC_WEBSOCKET_KEY' => key }
       end
 
       def write(bytes)
-        return unless @output
-        raise IOError unless @output.write_nonblock(bytes, exception: false) == bytes.bytesize
+        raise IOError unless @socket.write_nonblock(bytes, exception: false) == bytes.bytesize
       end
     end
 
     def stream(socket, key, tab, ticket)
-      wire = Wire.new(key)
+      wire = Wire.new(socket, key)
       driver = WebSocket::Driver.rack(wire, max_length: 512)
       driver.on(:message) do |event|
         raise IOError unless event.data.is_a?(Array)
         receive(tab, JSON.parse(event.data.pack('C*'), max_nesting: 2))
       end
       driver.start
-      wire.output = socket
       send_event = ->(data) { driver.binary(JSON.generate(data.merge(v: 1))) }
       version = @library.version
       previews = @library.preview_version

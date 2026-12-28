@@ -2,7 +2,7 @@
 
 ## First-time setup
 
-1. For a new installation, run `bash install.sh` from the directory containing [compose.yaml](../compose.yaml). The [installer](../install.sh) prepares the data directories, initializes the application and waits for the service to become healthy. Check that you are connecting to the right server. Use [HTTPS with a trusted certificate](http3.md) from the private network.
+1. For a new installation, run `bash install.sh` from the directory containing [compose.yaml](../compose.yaml). The [installer](../install.sh) prepares the data directories, initializes the application and waits for the service to become healthy. Check that you are connecting to the right server. Use [HTTP on an isolated, trusted LAN or an HTTPS reverse proxy](http.md).
 2. Open `/setup` after the last container restart. In a private terminal on the Docker host, run the following command from the project directory.
 
    ```sh
@@ -16,7 +16,7 @@ The service issues tokens on demand through a local Unix socket in its private r
 
 If an older image reports `Permission denied` or `executable file not found` for `appctl`, use the Ruby command above. It works even when the script lost its executable bit during extraction. For an existing installation, run `bash upgrade.sh` from the updated project directory to rebuild the image with the correct executable bits. Keep the existing installation and its data.
 
-Both the setup page and the encrypted setup action require a private or loopback source address. See [trusted reverse proxies](http3.md#trusted-reverse-proxies) before placing another proxy in front of Caddy.
+Both the setup page and the encrypted setup action require a private or loopback source address. Before using a proxy, check the [trusted proxy settings](http.md#trusted-reverse-proxies).
 
 ## Roles and sessions
 

@@ -6,7 +6,7 @@ module NVR
   class Operations
     def initialize
       @started = Time.now.to_i
-      version = IO.popen(Sandbox.command('media', '/usr/bin/ffmpeg', '-version'), unsetenv_others: true, &:read)
+      version = IO.popen(Sandbox.command('media', '/usr/bin/ffmpeg', '-version'), unsetenv_others: true, err: File::NULL, &:read)
       raise 'FFmpeg failed to start under the media profile.' unless $?.success? && !version.empty?
 
       @ffmpeg = version.lines.first.split.take(3).join(' ')

@@ -61,7 +61,7 @@ static void local_source(int rules) {
     if (!path || !*path) return;
     // This optional test fixture must never grant the web service a parent
     // of a protected volume or an alias of a system directory.
-    const char *blocked[] = {"/tls", "/backups", "/keys", "/config", "/data",
+    const char *blocked[] = {"/backups", "/keys", "/config", "/data",
                              "/proc", "/sys", "/dev", "/etc", "/run"};
     char actual[PATH_MAX];
     if (!realpath(path, actual)) fail("local test source");
@@ -78,7 +78,7 @@ invalid:
     fail("unsafe NVR_LOCAL_ROOT");
 }
 
-static void restrict_process(int abi, bool web, bool proxy, bool media, bool reader) {
+static void restrict_process(int abi, bool web, bool media, bool reader) {
     struct landlock_ruleset_attr attr = {
         // Handle every filesystem access through TRUNCATE (ABI 3) and
         // device ioctls where available (ABI 5).
@@ -112,15 +112,10 @@ static void restrict_process(int abi, bool web, bool proxy, bool media, bool rea
         for (size_t i = 0; runtime[i]; ++i) allow(rules, runtime[i], READ, true);
         allow(rules, "/usr/share/zoneinfo", TREE, false);
     }
-    if (web || proxy) {
-        allow(rules, "/etc/ssl/certs", TREE, true);
-        allow(rules, "/usr/share/ca-certificates", TREE, true);
-    }
     if (web) {
         allow(rules, "/app", TREE, false);
         allow(rules, "/usr/bin/ruby", RUN, false);
         allow(rules, "/app/bin/landlock", RUN, false);
-        allow(rules, "/app/bin/healthcheck", RUN, true);
         allow(rules, "/usr/share/rubygems-integration", TREE, true);
         allow(rules, "/etc/ssl/openssl.cnf", READ, true);
         allow(rules, "/data", STORE, false);
@@ -130,11 +125,6 @@ static void restrict_process(int abi, bool web, bool proxy, bool media, bool rea
         allow(rules, "/proc/self/status", READ, false);
         allow(rules, "/proc/self/io", READ, false);
         local_source(rules);
-    }
-    if (proxy) {
-        allow(rules, "/usr/bin/caddy", RUN, false);
-        allow(rules, "/app/Caddyfile", READ, false);
-        allow(rules, "/tls", STORE, false);
     }
     if (web || media) {
         allow(rules, "/usr/bin/timeout", RUN, false);
@@ -155,11 +145,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     bool web = argc >= 3 && !strcmp(argv[1], "web");
-    bool proxy = argc >= 3 && !strcmp(argv[1], "proxy");
     bool media = argc >= 3 && !strcmp(argv[1], "media");
     bool reader = argc >= 3 && !strcmp(argv[1], "reader");
-    if (!(web || proxy || media || reader)) {
-        fputs("Usage: landlock --abi | landlock {web|proxy|media|reader} COMMAND [args...]\n", stderr);
+    if (!(web || media || reader)) {
+        fputs("Usage: landlock --abi | landlock {web|media|reader} COMMAND [args...]\n", stderr);
         return 125;
     }
     const char *mode = getenv("NVR_LANDLOCK");
@@ -172,8 +161,9 @@ int main(int argc, char **argv) {
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) fail("set no_new_privs");
     close_inherited();
     if (abi >= 3) {
-        restrict_process(abi, web, proxy, media, reader);
-    } else {
+        restrict_process(abi, web, media, reader);
+    } else if (!web || !automatic) {
+        // The web process reports auto mode through its own logger.
         fprintf(stderr, "Landlock ABI 3 or newer required (detected %d). %s\n", abi,
                 automatic ? "WARNING: auto mode is running without Landlock." : "Refusing to start.");
         if (!automatic) return 125;

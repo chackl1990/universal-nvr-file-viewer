@@ -68,6 +68,8 @@ class LandlockTest < Minitest::Test
 
     probe = <<~'CODE'
       require 'tempfile'
+      require 'puma'
+      require 'puma/server'
       require_relative 'lib/web'
       Thread.new { %w[status io].each { |name| File.read("/proc/self/#{name}") } }.value
       %w[/data /config /tmp].each { |dir| Tempfile.create('probe', dir) { |f| f.write('ok') } }
@@ -76,7 +78,7 @@ class LandlockTest < Minitest::Test
         Tempfile.create('probe', '/keys') { abort 'Unexpected write access to /keys' }
       rescue Errno::EACCES
       end
-      %w[/tls /backups].each do |dir|
+      %w[/backups].each do |dir|
         begin
           Dir.entries(dir)
           abort "Unexpected access to #{dir}"
@@ -90,7 +92,7 @@ class LandlockTest < Minitest::Test
     _, err, status = launch('required', 'web', RUBY_BIN, '-e', probe)
     assert status.success?, err
 
-    %w[reader media proxy].each do |profile|
+    %w[reader media].each do |profile|
       _, err, status = launch('auto', profile, RUBY_BIN, '-e', 'exit 0')
       assert_equal 125, status.exitstatus
       assert_includes err, 'execute command'
@@ -101,10 +103,6 @@ class LandlockTest < Minitest::Test
                               '-i', f.path, '-f', 'null', '-')
       refute status.success?
       assert_includes err, 'Permission denied'
-      _, err, status = launch('required', 'proxy', '/usr/bin/caddy', 'validate',
-                              '--config', f.path, '--adapter', 'caddyfile')
-      refute status.success?
-      assert_includes err.downcase, 'permission denied'
     end
   end
 

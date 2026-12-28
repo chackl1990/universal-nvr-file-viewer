@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'webrick'
+require 'rack/utils'
 require_relative 'log'
 require_relative 'client_ip'
 require_relative 'auth'
@@ -37,98 +37,110 @@ module NVR
       @live.shutdown
     end
 
-    def call(req, res)
-      res['Content-Security-Policy'] = "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'; img-src 'self' blob: data:; media-src 'self' blob:"
-      res['X-Content-Type-Options'] = 'nosniff'
-      res['Referrer-Policy'] = 'no-referrer'
-      res['Cache-Control'] = 'no-store'
-      res['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
-      res['Cross-Origin-Resource-Policy'] = 'same-origin'
-      ip = @clients.resolve(req)
-      if req.path == '/ready'
-        res.status = @library.healthy? ? 200 : 503
-        res.body = res.status == 200 ? 'OK' : 'Unavailable'
-        if res.status == 200
-          @idle_memory.check(@last_transfer, @library) { @live.idle? && @media.idle? }
-        end
-        return
-      end
-      raise Channel::Rejected if req.path == '/setup' && !@clients.setup_allowed?(ip)
-      ticket = req.cookies.find { |c| c.name == 'session' }&.value.to_s
-      context = [ip, Digest::SHA256.hexdigest(ticket)]
-      if req.request_method == 'GET'
-        if req.path == '/live'
-          raise Channel::Rejected unless same_origin?(req)
-          @live.connect(req, res, ticket, ip)
-        elsif req.path.start_with?('/stream/')
-          native_stream(req, res, ticket, ip, context)
-        elsif req.path == '/challenge'
-          raise Channel::Rejected unless req['x-request'] == '1'
-          res['Content-Type'] = 'application/json'
-          res.body = @channel.challenge(context)
-        else
-          asset(req.path, res, @auth.current(ticket, ip))
-        end
-        return
-      end
-      raise Channel::Rejected unless req.request_method == 'POST' && req.path == '/request' &&
-                                     same_origin?(req) && req['content-type'] == 'application/octet-stream' &&
-                                     req['transfer-encoding'].nil? && req['content-length'].to_i.between?(73, 65_536)
-      action, params, reply = @channel.open(context, req.body.to_s.b)
-      @last_transfer = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      res['Content-Type'] = 'application/octet-stream'
-      if action == 'media'
-        res.body = @media.stream(res, reply, params) { media_access(ticket, ip, params) }
-      else
-        data = dispatch(action, params, ticket, ip, req, res)
-        res.body = reply.json(data)
-      end
-    rescue ClientIP::MissingClientAddress
-      res.status = 403
-      res['Content-Type'] = 'text/plain; charset=utf-8'
-      res.body = 'This connection is configured as a reverse proxy but supplied no client address. ' \
-                 'For direct access, remove this computer and its network from the trusted proxy list.'
-      LOG.warn(:missing_client)
-    rescue ClientIP::Rejected
-      res.status = 403
-      res['Content-Type'] = 'text/plain; charset=utf-8'
-      res.body = 'Cannot identify the client. Check the forwarding headers and include only proxy addresses in NVR_TRUSTED_PROXIES.'
-      LOG.warn(:invalid_client)
-    rescue Channel::Rejected
-      res.status = 403
-      res.body = ''
-    rescue Auth::SecondFactor => e
-      res.body = reply.json(challenge: e.challenge)
-    rescue Auth::Limited => e
-      res.status = 429
-      res['Retry-After'] = e.retry_after.to_s
-      res.body = reply.json(error: e.message, retry: e.retry_after)
-    rescue Auth::Error, Invalid => e
-      res.body = reply.json(error: e.message, expired: e.message == Auth::SESSION_EXPIRED)
-    rescue StandardError => e
-      LOG.error(:request_failed, e)
-      res.status = 500
-      res.body = ''
+    SECURITY_HEADERS = {
+      'content-security-policy' => "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'; img-src 'self' blob: data:; media-src 'self' blob:",
+      'x-content-type-options' => 'nosniff',
+      'referrer-policy' => 'no-referrer',
+      'cache-control' => 'no-store',
+      'permissions-policy' => 'camera=(), microphone=(), geolocation=()',
+      'cross-origin-resource-policy' => 'same-origin'
+    }.freeze
+    MAX_BODY = 65_536
+
+    def call(env)
+      status, headers, body = route(env)
+      return [status, headers, body] if status == -1 # Puma handed the socket to Live.
+      [status, SECURITY_HEADERS.merge(headers), body]
     end
 
     private
 
-    # Caddy preserves the browser's Host, including any external port.
-    # Ignore Forwarded and X-Forwarded-Host, which clients can supply.
-    def same_origin?(req)
-      host = req['host'].to_s
-      origin = req['origin'].to_s
-      return false unless origin.start_with?('https://')
+    def route(env)
+      path = env['PATH_INFO']
+      method = env['REQUEST_METHOD']
+      if path == '/ready'
+        return response(404) unless method == 'GET' && @clients.local?(env)
+        return response(503, 'Unavailable') unless @library.healthy?
 
-      authority = origin.delete_prefix('https://')
+        @idle_memory.check(@last_transfer, @library) { @live.idle? && @media.idle? }
+        return response(200, 'OK')
+      end
+      ip = @clients.resolve(env)
+      raise Channel::Rejected if path == '/setup' && !@clients.setup_allowed?(ip)
+
+      ticket = Rack::Utils.parse_cookies(env)[cookie_name(env)].to_s
+      context = [ip, Digest::SHA256.hexdigest(ticket)]
+      if method == 'GET'
+        case path
+        when '/live'
+          raise Channel::Rejected unless same_origin?(env)
+          return @live.connect(env, ticket, ip)
+        when %r{\A/stream/}
+          return native_stream(env, ticket, ip, context)
+        when '/challenge'
+          raise Channel::Rejected unless env['HTTP_X_REQUEST'] == '1'
+          return response(200, @channel.challenge(context), 'application/json')
+        else
+          return asset(path, @auth.current(ticket, ip))
+        end
+      end
+      raise Channel::Rejected unless method == 'POST' && path == '/request' && same_origin?(env) &&
+                                     env['CONTENT_TYPE'] == 'application/octet-stream' &&
+                                     !env['HTTP_TRANSFER_ENCODING'] && env['CONTENT_LENGTH'].to_i.between?(73, MAX_BODY)
+      action, params, reply = @channel.open(context, env.fetch('rack.input').read(MAX_BODY + 1).to_s)
+      @last_transfer = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      if action == 'media'
+        return @media.stream(reply, params) { media_access(ticket, ip, params) }
+      end
+      headers = {}
+      data = dispatch(action, params, ticket, ip, env, headers)
+      encrypted(reply, data, headers)
+    rescue ClientIP::MissingClientAddress
+      LOG.warn(:missing_client)
+      response(403, 'This connection is configured as a reverse proxy but supplied no client address. ' \
+                    'For direct access, remove this computer and its network from the trusted proxy list.')
+    rescue ClientIP::Rejected
+      LOG.warn(:invalid_client)
+      response(403, 'Cannot identify the client. Check the forwarding headers and include only proxy addresses in NVR_TRUSTED_PROXIES.')
+    rescue Channel::Rejected
+      response(403)
+    rescue Auth::SecondFactor => e
+      encrypted(reply, { challenge: e.challenge })
+    rescue Auth::Limited => e
+      encrypted(reply, { error: e.message, retry: e.retry_after }, { 'retry-after' => e.retry_after.to_s }, 429)
+    rescue Auth::Error, Invalid => e
+      return response(403) unless reply
+      encrypted(reply, { error: e.message, expired: e.message == Auth::SESSION_EXPIRED })
+    rescue StandardError => e
+      LOG.error(:request_failed, e)
+      response(500)
+    end
+
+    def response(status, body = '', type = 'text/plain; charset=utf-8')
+      [status, { 'content-type' => type }, [body]]
+    end
+
+    def encrypted(reply, data, headers = {}, status = 200)
+      [status, headers.merge('content-type' => 'application/octet-stream'), [reply.json(data)]]
+    end
+
+    # Compare against the browser Host, including an external port. Puma's
+    # rack.url_scheme can reflect untrusted headers, so check the peer first.
+    def same_origin?(env)
+      host = env['HTTP_HOST'].to_s
+      origin = env['HTTP_ORIGIN'].to_s
+      scheme, default_port = @clients.secure?(env) ? ['https://', ':443'] : ['http://', ':80']
+      return false unless origin.start_with?(scheme)
+
+      authority = origin.delete_prefix(scheme)
       return false unless [host, authority].all? do |value|
         /\A(?:[a-zA-Z0-9._-]+|\[[a-fA-F0-9:]+\])(?::\d{1,5})?\z/.match?(value)
       end
 
-      authority.delete_suffix(':443').casecmp?(host.delete_suffix(':443'))
+      authority.delete_suffix(default_port).casecmp?(host.delete_suffix(default_port))
     end
 
-    def asset(path, res, user)
+    def asset(path, user)
       name = case path
              when '/' then user ? 'viewer.html' : 'login.html'
              when '/setup' then 'setup.html' unless @store.read { |s| s['installed'] }
@@ -136,20 +148,20 @@ module NVR
                key = path.delete_prefix('/')
                key if PUBLIC.include?(key) || (user && PRIVATE.include?(key))
              end
-      unless name
-        res.status = 404
-        res.body = ''
-        return
-      end
-      res['Content-Type'] = { '.js' => 'text/javascript', '.css' => 'text/css',
-                              '.html' => 'text/html' }.fetch(File.extname(name)) + '; charset=utf-8'
-      res.body = @assets.fetch(name)
+      return response(404) unless name
+      type = { '.js' => 'text/javascript', '.css' => 'text/css', '.html' => 'text/html' }.fetch(File.extname(name))
+      response(200, @assets.fetch(name), "#{type}; charset=utf-8")
     end
 
-    def cookie(res, ticket)
-      value = "session=#{ticket}; Path=/; HttpOnly; SameSite=Strict; Secure"
+    def cookie_name(env)
+      @clients.secure?(env) ? '__Host-nvr_session' : 'nvr_session'
+    end
+
+    def cookie(env, headers, ticket)
+      value = "#{cookie_name(env)}=#{ticket}; Path=/; HttpOnly; SameSite=Strict"
+      value += '; Secure' if @clients.secure?(env)
       value += '; Max-Age=0' unless ticket
-      res['Set-Cookie'] = value
+      headers['set-cookie'] = value
     end
 
     def media_access(ticket, ip, params)
@@ -159,12 +171,12 @@ module NVR
       @library.lookup(user, params['camera'], params['id'])
     end
 
-    def native_stream(req, res, ticket, ip, context)
-      raise Channel::Rejected if req['origin'] && !same_origin?(req)
-      raise Channel::Rejected if req['sec-fetch-site'] && req['sec-fetch-site'] != 'same-origin'
-      params = @links.resolve(req.path, context) or raise Channel::Rejected
+    def native_stream(env, ticket, ip, context)
+      raise Channel::Rejected if env['HTTP_ORIGIN'] && !same_origin?(env)
+      raise Channel::Rejected if env['HTTP_SEC_FETCH_SITE'] && env['HTTP_SEC_FETCH_SITE'] != 'same-origin'
+      params = @links.resolve(env['PATH_INFO'], context) or raise Channel::Rejected
       @last_transfer = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      @media.native(res, params.merge('range' => req['range'].to_s)) { media_access(ticket, ip, params) }
+      @media.native(params.merge('range' => env['HTTP_RANGE'].to_s)) { media_access(ticket, ip, params) }
     rescue Auth::Error, Invalid
       raise Channel::Rejected
     end
@@ -198,23 +210,23 @@ module NVR
       { images: images, more: images.size < params.size }
     end
 
-    def dispatch(action, params, ticket, ip, req, res)
+    def dispatch(action, params, ticket, ip, env, headers)
       case action
       when 'setup'
         raise Channel::Rejected unless @clients.setup_allowed?(ip)
         @auth.setup(params, ip)
         return {}
       when 'login'
-        token = @auth.login(params, ip, req['user-agent'].to_s)
+        token = @auth.login(params, ip, env['HTTP_USER_AGENT'].to_s)
         @auth.logout(ticket) unless ticket.empty?
-        cookie(res, token)
+        cookie(env, headers, token)
         return {}
       when 'stream_link'
         media_access(ticket, ip, params)
         return { url: @links.issue(ticket, ip, params) }
       when 'logout'
         @auth.logout(ticket)
-        cookie(res, nil)
+        cookie(env, headers, nil)
         return {}
       end
 

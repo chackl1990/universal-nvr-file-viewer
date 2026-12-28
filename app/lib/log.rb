@@ -1,14 +1,12 @@
 # frozen_string_literal: true
 
 require 'logger'
-require_relative 'service_output'
 
 module NVR
   # Adapted from the supplied Log class. Use an allowlist instead of attempting
   # to redact arbitrary HTTP bodies, NAS errors, exception messages or paths.
   class Log
     include Logger::Severity
-    include ServiceOutput
     LEVELS = %w[DEBUG INFO WARN ERROR CRITICAL UNKNOWN].freeze
     MESSAGES = {
       invalid_level: 'Invalid NVR_LOG_LEVEL. Using WARN.',
@@ -16,25 +14,6 @@ module NVR
       rotation_failed: 'Could not rotate private log files. Check permissions and free space.',
       diagnostic: 'Service diagnostic details withheld.',
       landlock_off: 'Landlock ABI 3 or newer unavailable. Running in auto mode without isolation.',
-      landlock_failed: 'Landlock setup failed. Check the kernel ABI, permissions and NVR_LANDLOCK.',
-      admin_disabled: 'Caddy admin endpoint disabled.',
-      cpu_detection: 'Could not detect the container CPU limit.',
-      quic_buffer: 'Could not increase the QUIC UDP buffer to the requested size.',
-      http3_listener: 'Enabling the HTTP/3 listener.',
-      proxy_ready: 'HTTPS server running.',
-      proxy_configured: 'Serving the initial configuration.',
-      proxy_stopping: 'HTTPS server received a shutdown signal.',
-      proxy_stopped: 'HTTPS server stopped.',
-      certificate_management: 'Automatic TLS certificate management enabled.',
-      certificate_ready: 'Obtained a TLS certificate.',
-      certificate_failed: 'Could not obtain a TLS certificate.',
-      certificate_retry: 'Retrying certificate management.',
-      tls_failed: 'TLS operation failed. Check the certificate and storage.',
-      proxy_diagnostic: 'HTTPS server diagnostic details withheld.',
-      proxy_failed: 'HTTPS server failure. Check the listener, configuration and TLS storage.',
-      upstream_failed: 'HTTPS upstream request failed.',
-      child_failed: 'A viewer process exited unexpectedly.',
-      invalid_endpoint: 'Check the HTTPS URL in NVR_ORIGIN and the listener port in NVR_PORT.',
       scan_complete: 'Checked the camera index for missing previews.',
       preview_failed: 'Could not generate a preview. The next scheduled scan will retry.',
       file_disabled: 'Cannot write the private daily log. Continuing with console output only.',
@@ -64,17 +43,16 @@ module NVR
 
     def initialize(level: ENV.fetch('NVR_LOG_LEVEL', 'warn'), file: ENV.fetch('NVR_LOG_FILE', 'false'),
                    retention: ENV.fetch('NVR_LOG_RETENTION_DAYS', '30'), directory: '/data/logs',
-                   clock: -> { Time.now.utc }, relay: nil)
+                   clock: -> { Time.now.utc })
       @mutex = Mutex.new
       @clock = clock
-      @relay = relay
       name = level.to_s.strip.upcase
       @level = name == 'FATAL' ? FATAL : LEVELS.first(5).index(name)
       unless @level
         @level = WARN
         warn(:invalid_level)
       end
-      return if @relay || file.to_s.downcase != 'true'
+      return unless file.to_s.downcase == 'true'
 
       days = Integer(retention.to_s, 10, exception: false)
       unless days&.positive?
@@ -103,12 +81,7 @@ module NVR
       script = File.basename(location&.path || 'log.rb')
       event = :diagnostic unless MESSAGES.key?(event)
       exception = error.class.name if error.is_a?(Exception)
-      return report(severity, script, event, exception) unless @relay
-
-      @mutex.synchronize do
-        @relay.write(JSON.generate([severity, script, event, exception]) + "\n")
-        @relay.flush
-      end
+      report(severity, script, event, exception)
     end
     alias log add
 
@@ -122,11 +95,12 @@ module NVR
       !!@files
     end
 
-    # WEBrick writes arbitrary strings via <<, including raw exception details.
-    def <<(_line)
-      fatal(:http_failure)
+    # Puma error messages can include request paths, headers or input.
+    def write(_message)
+      error(:http_failure)
     end
-    alias write <<
+
+    def sync = true
 
     private
 
@@ -169,5 +143,5 @@ module NVR
     end
   end
 
-  LOG = Log.new(relay: ENV['NVR_LOG_RELAY'] == '1' ? $stdout : nil)
+  LOG = Log.new
 end

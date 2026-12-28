@@ -1,31 +1,53 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
+
+require 'puma'
+require 'puma/server'
+require_relative '../lib/endpoint'
 require_relative '../lib/store'
 require_relative '../lib/log'
 require_relative '../lib/web'
 
 File.umask(0o077)
+log = NVR::LOG
 begin
-  NVR::LOG.info(:starting)
+  log.maintain
+  log.warn(:landlock_off) if ENV['NVR_LANDLOCK_ABI'] == '0'
+  log.info(:starting)
+  endpoint = NVR::Endpoint.new
   store = NVR::Store.new
   auth = NVR::Auth.new(store)
   library = NVR::Library.new(store)
   web = NVR::Web.new(store, auth, library)
+  events = Puma::Events.new
+  # The signal handler only notifies Puma. Close live sockets from the server
+  # thread before Puma waits for the request threads to finish.
+  events.register(:state) { |state| web.shutdown if state == :stop }
+  server = Puma::Server.new(web, events,
+    environment: 'production', min_threads: 0, max_threads: 48, force_shutdown_after: 4,
+    first_data_timeout: 10, persistent_timeout: 20, http_content_length_limit: NVR::Web::MAX_BODY,
+    log_writer: Puma::LogWriter.new(File.open(File::NULL, 'w'), log, env: {}))
+  server.add_tcp_listener('0.0.0.0', endpoint.port)
   auth.start(ENV.fetch('NVR_SOCKET', '/tmp/nvr/control.sock'))
   library.start
-  server = WEBrick::HTTPServer.new(
-    BindAddress: '127.0.0.1', Port: 3100, MaxClients: 48, RequestTimeout: 10,
-    ServerSoftware: 'HTTP', AccessLog: [], Logger: WEBrick::Log.new(NVR::LOG, WEBrick::Log::FATAL)
-  )
-  server.mount_proc('/') { |req, res| web.call(req, res) }
-  %w[INT TERM].each { |signal| Signal.trap(signal) { web.shutdown; server.shutdown } }
-  NVR::LOG.info(:ready)
-  server.start
-  NVR::LOG.info(:stopped)
+  if log.file?
+    timer = Thread.new do
+      loop do
+        sleep 86_400 - Time.now.to_i % 86_400
+        log.maintain
+      end
+    end
+  end
+  %w[INT TERM].each { |signal| Signal.trap(signal) { server.stop } }
+  log.info(:ready)
+  server.run(false)
+  raise 'Unexpected HTTP server exit' unless server.shutting_down?
+  log.info(:stopped)
 rescue StandardError => e
-  NVR::LOG.fatal(:service_failed, e)
+  log.fatal(:service_failed, e)
   exit 1
 ensure
+  timer&.kill
   library&.stop
   auth&.stop
   store&.close

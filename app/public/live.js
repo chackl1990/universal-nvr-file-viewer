@@ -32,7 +32,7 @@ const live = (() => {
 
   function connect() {
     clearTimeout(timer);
-    if (hidden || ws || !window.isSecureContext || !window.WebSocket) return;
+    if (hidden || ws || !window.WebSocket) return;
     const url = new URL('/live', location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = ws = new WebSocket(url);

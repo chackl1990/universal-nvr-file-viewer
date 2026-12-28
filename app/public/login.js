@@ -4,11 +4,11 @@ const notice = document.querySelector('[role=alert]');
 const fields = form.querySelector('fieldset');
 const action = location.pathname === '/setup' ? 'setup' : 'login';
 let challenge = '';
-if (window.nacl && window.isSecureContext && typeof channel === 'function') {
+if (window.nacl && window.crypto?.getRandomValues && typeof channel === 'function') {
   fields.disabled = false;
   notice.textContent = '';
 } else {
-  notice.textContent = 'A secure connection is required. Open this page over HTTPS.';
+  notice.textContent = 'Browser encryption is unavailable. Enable JavaScript and reload the page.';
 }
 form.addEventListener('submit', async event => {
   event.preventDefault();

@@ -47,12 +47,12 @@ settings=$("${compose[@]}" config --format json | "${offline[@]}" -i "$image" ru
   puts [config.fetch("name"), endpoint.origin].join(" ")
 ')
 read -r project origin <<<"$settings"
-[[ -n $project && -n $origin ]] || fail 'Could not resolve the Compose project and HTTPS endpoint.'
+[[ -n $project && -n $origin ]] || fail 'Could not resolve the Compose project and HTTP endpoint.'
 
 mode=$action
 legacy=()
 volumes=$(docker volume ls --format '{{.Name}}')
-for name in data config keys tls backups; do
+for name in data config keys backups; do
     volume="${project}_$name"
     if grep -Fxq -- "$volume" <<<"$volumes"; then
         [[ $action != install ]] || fail "Found $volume. Use upgrade.sh for an existing installation."

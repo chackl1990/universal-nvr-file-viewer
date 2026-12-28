@@ -16,11 +16,10 @@ services:
     restart: unless-stopped
     ports:
       - "${NVR_BIND:-10.0.0.10}:${NVR_PORT:-3000}:${NVR_PORT:-3000}/tcp"
-      - "${NVR_BIND:-10.0.0.10}:${NVR_PORT:-3000}:${NVR_PORT:-3000}/udp"
     environment:
       NVR_DATA: /data/state
       NVR_CAM_ROOT: /data/cams
-      NVR_ORIGIN: "${NVR_ORIGIN:-https://${NVR_BIND:-10.0.0.10}:${NVR_PORT:-3000}}"
+      NVR_BIND: "${NVR_BIND:-10.0.0.10}"
       NVR_PORT: "${NVR_PORT:-3000}"
       NVR_TRUSTED_PROXIES: "${NVR_TRUSTED_PROXIES-${NVR_TRUSTED_PROXY:-}}"
       NVR_LANDLOCK: "${NVR_LANDLOCK:-required}"
@@ -52,10 +51,6 @@ services:
         target: /keys
         bind: {create_host_path: false}
         read_only: true
-      - type: bind
-        source: ./data/tls
-        target: /tls
-        bind: {create_host_path: false}
     healthcheck:
       test: ["CMD", "/app/bin/probe"]
       interval: 60s

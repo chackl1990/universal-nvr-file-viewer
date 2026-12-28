@@ -3,8 +3,8 @@
 require 'ipaddr'
 
 module NVR
-  # The bundled Caddy instance overwrites X-Nvr-Peer with the socket peer
-  # it observed. Only explicitly trusted peers can report further hops.
+  # Puma supplies the TCP peer. Only explicit proxy addresses can report
+  # another client or tell the viewer that the browser used HTTPS.
   class ClientIP
     class Rejected < StandardError; end
     class MissingClientAddress < Rejected; end
@@ -19,17 +19,22 @@ module NVR
       raise ArgumentError, 'Invalid trusted proxy configuration. Use comma-separated IP addresses or CIDR networks narrower than /0.'
     end
 
-    def resolve(req)
-      raise Rejected unless address(req.peeraddr[3]).loopback?
-      return if req.path == '/ready'
+    def local?(env)
+      address(env['REMOTE_ADDR']).loopback?
+    end
 
-      peer = address(req['x-nvr-peer'])
+    def secure?(env)
+      env['HTTP_X_FORWARDED_PROTO'].to_s.casecmp?('https') && trusted?(address(env['REMOTE_ADDR']))
+    end
+
+    def resolve(env)
+      peer = address(env['REMOTE_ADDR'])
       return peer.to_s unless trusted?(peer)
 
       # A chain of trusted proxies alone cannot identify the client. Never
       # fall back to a second identity header when a supplied chain is invalid.
-      forwarded = req['x-nvr-forwarded'].to_s
-      real = req['x-nvr-real'].to_s
+      forwarded = env['HTTP_X_FORWARDED_FOR'].to_s
+      real = env['HTTP_X_REAL_IP'].to_s
       raise MissingClientAddress if forwarded.empty? && real.empty?
 
       hops = forwarded.empty? ? [real] : forwarded.split(',', -1)

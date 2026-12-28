@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
-require 'webrick'
+require 'puma'
 require 'socket'
 require 'timeout'
 require_relative '../lib/live'
@@ -90,14 +90,12 @@ class LiveTest < Minitest::Test
   end
 
   def test_real_upgrade_binary_message_and_ping
-    server = WEBrick::HTTPServer.new(BindAddress: @ip, Port: 0, AccessLog: [], Logger: WEBrick::Log.new($stderr, WEBrick::Log::FATAL))
-    server.mount_proc('/live') { |req, res| @live.connect(req, res, 'session', @ip) }
-    thread = Thread.new { server.start }
-    Timeout.timeout(8) do
-      TCPSocket.open(@ip, server.config[:Port]) do |io|
-        io.write("GET /live HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" \
-                 "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: #{SecureRandom.base64(16)}\r\n\r\n")
-        assert_includes io.gets("\r\n\r\n"), '101 Switching Protocols'
+    with_server do |port|
+      TCPSocket.open(@ip, port) do |io|
+        key = SecureRandom.base64(16)
+        headers = upgrade(io, key)
+        assert_includes headers, '101 Switching Protocols'
+        assert_includes headers, "Sec-WebSocket-Accept: #{WebSocket::Driver::Hybi.generate_accept(key)}"
         type, hello = frame(io)
         assert_equal 2, type
         data = JSON.parse(hello)
@@ -119,9 +117,53 @@ class LiveTest < Minitest::Test
       end
       sleep 0.01 while @live.online?('session')
     end
+  end
+
+  def test_invalid_key_and_session_limit_rejected_before_upgrade
+    with_server do |port|
+      TCPSocket.open(@ip, port) do |io|
+        assert_includes upgrade(io, 'invalid'), '400 Bad Request'
+      end
+      assert @live.idle?
+      8.times { @live.send(:register, 'session', @ip) }
+      TCPSocket.open(@ip, port) do |io|
+        assert_includes upgrade(io), '503 Service Unavailable'
+      end
+    end
+  end
+
+  def test_shutdown_wakes_idle_stream_and_releases_edit_lock
+    with_server do |port|
+      TCPSocket.open(@ip, port) do |io|
+        assert_includes upgrade(io), '101 Switching Protocols'
+        data = JSON.parse(frame(io).last)
+        assert_equal 9, frame(io).first
+        lease = @live.reserve('session', @ip, @params.merge('connection' => data['connection']))
+        @live.shutdown
+        assert io.wait_readable(2), 'Shutdown blocked until the next ping'
+        assert_nil io.read(1)
+        sleep 0.01 until @live.idle?
+        assert_raises(NVR::Auth::Error) { @live.check!('session', @params.merge(lease), 'camera') }
+      end
+    end
+  end
+
+  private
+
+  def with_server
+    server = Puma::Server.new(->(env) { @live.connect(env, 'session', @ip) })
+    server.add_tcp_listener(@ip, 0)
+    server.run
+    Timeout.timeout(8) { yield server.connected_ports.first }
   ensure
-    server&.shutdown
-    thread&.join
+    @live.shutdown
+    server&.stop(true)
+  end
+
+  def upgrade(io, key = SecureRandom.base64(16))
+    io.write("GET /live HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n" \
+             "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: #{key}\r\n\r\n")
+    io.gets("\r\n\r\n")
   end
 
   def frame(io)

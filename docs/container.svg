@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1500" height="976" viewBox="0 0 1500 976" role="img" aria-labelledby="title description">
   <title id="title">NVR Viewer single-container architecture</title>
-  <desc id="description">HTTPS requests reach Caddy on port 3000. Caddy forwards them over loopback to Ruby on port 3100. Ruby reads recordings through a native SMB or NFS client and pipes media to FFmpeg for previews or optional conversion. Four Landlock profiles restrict these processes. Recordings stay on the NAS. Only the six directories listed at the bottom are mounted from the host data directory.</desc>
+  <desc id="description">Puma serves the Ruby application through Rack on TCP port 3000 by default. HTTP requests and WebSockets use the same listener. The container checks readiness over loopback. A native reader lists and streams recordings from read-only SMB or NFS shares. FFmpeg generates previews and optionally converts live streams. Three Landlock profiles restrict the web process, reader and FFmpeg. Original recordings stay on the NAS. The five host directories mounted by the service appear below.</desc>
   <defs>
     <style>
       text {font-family:"Inter","Segoe UI","DejaVu Sans",sans-serif; fill:#edf5f2}
@@ -43,7 +43,7 @@
     <path d="M0 0H44" class="request"/>
     <text x="57" y="6" class="small">Request path</text>
     <path d="M207 0H254" class="control"/>
-    <text x="265" y="6" class="small">Supervision</text>
+    <text x="265" y="6" class="small">Health probe</text>
     <rect x="408" y="-16" width="62" height="32" rx="9" class="chip"/>
     <text x="439" y="6" class="profile">web</text>
     <text x="483" y="6" class="small">Landlock profile</text>
@@ -72,12 +72,12 @@
   </g>
   <g text-anchor="middle">
     <text x="130" y="452" class="heading">Browser</text>
-    <text x="130" y="487" class="code">HTTPS :3000</text>
+    <text x="130" y="487" class="code">TCP :3000</text>
     <path d="M52 513H208" stroke="#375054"/>
-    <text x="130" y="550" class="label">TCP</text>
-    <text x="130" y="579" class="body">HTTP/1.1 and 2</text>
-    <text x="130" y="628" class="label">UDP</text>
-    <text x="130" y="657" class="body">HTTP/3 · QUIC</text>
+    <text x="130" y="550" class="label">HTTP/1.1</text>
+    <text x="130" y="579" class="body">Pages and video</text>
+    <text x="130" y="628" class="label">WebSocket</text>
+    <text x="130" y="657" class="body">Live updates</text>
   </g>
 
   <!-- External read-only camera storage -->
@@ -99,37 +99,30 @@
     <text x="1370" y="675" class="small">stay on the NAS.</text>
   </g>
 
-  <!-- The reader is a child process of the Ruby service. -->
+  <!-- The browser connects directly to Puma. The app starts both child processes. -->
   <path class="request" d="M215 334H298"/>
-  <path class="request" d="M566 334H615"/>
   <path class="request" d="M883 334H932"/>
   <path class="request" d="M1200 334H1284"/>
-  <path class="control" d="M433 536V472M562 536V507H680V472"/>
-  <path class="request" d="M820 472V506H1000V534"/>
+  <path class="control" d="M502 536V472"/>
+  <path class="request" d="M820 472V504H998V534"/>
 
   <g transform="translate(300 249)">
-    <rect width="266" height="223" rx="16" class="plate"/>
-    <g transform="translate(25 24)" class="icon">
-      <path d="M18 0 35 7V20Q35 33 18 41Q1 33 1 20V7Z M10 19 16 25 27 13"/>
-    </g>
-    <rect x="167" y="25" width="76" height="31" rx="9" class="chip"/>
-    <text x="205" y="46" class="profile">proxy</text>
-    <text x="23" y="104" class="heading">Caddy</text>
-    <text x="23" y="141" class="body">TLS termination</text>
-    <text x="23" y="170" class="body">Reverse proxy</text>
-    <text x="23" y="199" class="small">HTTP/1.1 upstream</text>
-  </g>
-  <g transform="translate(617 249)">
-    <rect width="266" height="223" rx="16" fill="#22332f" stroke="#99c76f" stroke-width="2"/>
+    <rect width="583" height="223" rx="16" fill="#22332f" stroke="#99c76f" stroke-width="2"/>
     <g transform="translate(23 24)" class="icon">
       <path d="M0 14 9 2H33L42 14 21 40Z M0 14H42M9 2 13 14 21 40 29 14 33 2M13 14 21 2 29 14"/>
     </g>
-    <rect x="181" y="25" width="62" height="31" rx="9" class="chip"/>
-    <text x="212" y="46" class="profile">web</text>
-    <text x="23" y="104" class="heading">Ruby / WEBrick</text>
-    <text x="23" y="141" class="body">API and WebSocket</text>
-    <text x="23" y="170" class="body">In-memory index</text>
-    <text x="23" y="199" class="code">127.0.0.1:3100</text>
+    <text x="82" y="52" class="heading">Ruby · Puma + Rack</text>
+    <rect x="498" y="25" width="62" height="31" rx="9" class="chip"/>
+    <text x="529" y="46" class="profile">web</text>
+    <path d="M25 82H558M291 102V201" stroke="#435e53" stroke-width="1.5"/>
+    <text x="25" y="119" class="label">Web server</text>
+    <text x="25" y="149" class="body">API and WebSocket</text>
+    <text x="25" y="177" class="body">Session checks</text>
+    <text x="25" y="205" class="body">Video streaming</text>
+    <text x="319" y="119" class="label">Recording library</text>
+    <text x="319" y="149" class="body">In-memory index</text>
+    <text x="319" y="177" class="body">30-minute scans</text>
+    <text x="319" y="205" class="body">Preview queue</text>
   </g>
   <g transform="translate(934 249)">
     <rect width="266" height="223" rx="16" class="plate"/>
@@ -144,16 +137,16 @@
     <text x="23" y="199" class="small">libsmbclient + libnfs</text>
   </g>
 
-  <!-- Supervision and on-demand media processing -->
+  <!-- Compose checks the same HTTP listener through container loopback. -->
   <g transform="translate(300 536)">
     <rect width="404" height="142" rx="16" class="plate"/>
     <g class="detail" transform="translate(26 24)">
-      <rect width="34" height="27" rx="4"/><path d="M7 7 14 13 7 20M18 20H26"/>
+      <rect width="34" height="27" rx="4"/><path d="M5 14H11L14 7 19 21 23 14H29"/>
     </g>
-    <text x="75" y="46" class="heading">Supervisor</text>
-    <text x="380" y="45" class="code" text-anchor="end">bin/start</text>
-    <text x="25" y="85" class="body">Starts Caddy and Ruby together</text>
-    <text x="25" y="115" class="body">and manages their logs.</text>
+    <text x="75" y="46" class="heading">Health check</text>
+    <text x="380" y="45" class="code" text-anchor="end">/ready</text>
+    <text x="25" y="85" class="body">Checks Puma and worker health</text>
+    <text x="25" y="115" class="body">over container loopback.</text>
   </g>
   <g transform="translate(796 536)">
     <rect width="404" height="142" rx="16" class="plate"/>
@@ -177,15 +170,19 @@
   <text x="125" y="800" class="heading">Host storage</text>
   <text x="313" y="799" class="code">./data</text>
   <text x="1422" y="798" text-anchor="end" class="small">Bind mounts shown by container path</text>
-  <path d="M74 821H1426M518 840V920M1000 840V920" stroke="#334f53" stroke-width="1.5"/>
+  <path d="M74 821H1426M332 842V920M609 842V920M886 842V920M1163 842V920" stroke="#334f53" stroke-width="1.5"/>
   <g class="code">
-    <text x="77" y="866">/data/state</text><text x="77" y="908">/data/cams</text>
-    <text x="557" y="866">/config</text><text x="557" y="908">/tls</text>
-    <text x="1039" y="866">/keys</text><text x="1039" y="908">/data/logs</text>
+    <text x="77" y="866">/data/state</text>
+    <text x="355" y="866">/data/cams</text>
+    <text x="632" y="866">/data/logs</text>
+    <text x="909" y="866">/config</text>
+    <text x="1186" y="866">/keys</text>
   </g>
   <g class="body">
-    <text x="229" y="866">Encrypted app state</text><text x="229" y="908">Camera previews</text>
-    <text x="686" y="866">Installation marker</text><text x="686" y="908">Caddy certificates</text>
-    <text x="1177" y="866">Read-only master key</text><text x="1177" y="908">Optional daily logs</text>
+    <text x="77" y="908">Encrypted app state</text>
+    <text x="355" y="908">Camera previews</text>
+    <text x="632" y="908">Optional daily logs</text>
+    <text x="909" y="908">Installation marker</text>
+    <text x="1186" y="908">Read-only master key</text>
   </g>
 </svg>

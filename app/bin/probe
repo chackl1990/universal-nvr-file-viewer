@@ -1,27 +1,6 @@
 #!/bin/sh
-# Check both worker health and the verified HTTPS route with one curl process.
-# The origin can have a public port different from the local TLS listener.
 set -eu
-port=${NVR_PORT:-3000}
-origin=${NVR_ORIGIN:-https://10.0.0.10:$port}
-case "$origin" in
-  https://*) ;;
-  *) echo 'Expected an HTTPS origin.' >&2; exit 1 ;;
-esac
-
-# Disable curlrc, proxies, URL expansion and DNS for both requests. Only use
-# the configured origin for the HTTP Host header and certificate verification.
-result=$(curl -q --fail-early --silent --show-error --noproxy '*' \
-  --max-time 2 --max-filesize 32 --write-out '|%{response_code}|' \
-  http://127.0.0.1:3100/ready \
-  --next --silent --show-error --noproxy '*' --globoff --proto '=https' \
-  --connect-to "::127.0.0.1:$port" --cacert /tls/caddy/pki/authorities/local/root.crt \
-  --max-time 2 --max-filesize 65536 --write-out '|%{response_code}|%{content_type}' \
-  --url "$origin")
-case "$result" in
-  'OK|200|'*'<title>Sign in</title>'*'|200|text/html'|\
-  'OK|200|'*'<title>Sign in</title>'*'|200|text/html;'*) exit 0 ;;
-  'OK|200|'*) echo 'HTTPS did not return the sign-in page.' >&2 ;;
-  *) echo 'Ruby is unavailable.' >&2 ;;
-esac
-exit 1
+result=$(curl -q --silent --show-error --noproxy '*' --globoff --proto '=http' \
+  --max-time 3 --max-filesize 32 --write-out '|%{response_code}' \
+  "http://127.0.0.1:${NVR_PORT:-3000}/ready")
+[ "$result" = 'OK|200' ] || { echo 'Viewer is unavailable.' >&2; exit 1; }

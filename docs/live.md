@@ -1,6 +1,6 @@
 # Live connections and editing
 
-Each browser tab opens a WebSocket at `/live`. A reverse proxy must forward the WebSocket upgrade and preserve the browser's `Host` and `Origin` headers, including any external port. The viewer checks that the HTTPS origin matches the current request. See [HTTPS and HTTP/3 with Caddy](http3.md).
+Each browser tab opens a WebSocket at `/live` on the same origin as the page. Direct HTTP uses `ws://`. An HTTPS proxy uses `wss://` on the browser side and forwards an HTTP/1.1 WebSocket upgrade to Puma. Preserve the browser's `Host` and `Origin` headers, including any external port. See [HTTP and reverse proxies](http.md#trusted-reverse-proxies).
 
 ## Connection status and updates
 
@@ -23,4 +23,4 @@ If the connection drops, review your entries before closing the dialog, then reo
 
 The service accepts up to 24 signed-in and eight anonymous WebSocket connections, with a limit of eight tabs per session. The remaining web server slots are available for regular requests and media transfers. At the connection limit, you can still read data. Editing an existing configuration requires an available connection. Edit locks depend on a single writer process per installation.
 
-`app/test/live_test.rb` exercises the upgrade on a running WEBrick server, ping and pong, binary messages, releasing locks while the connection stays open, lock expiry, competing tabs and stale confirmations.
+`app/test/live_test.rb` exercises the upgrade on a running Puma server, ping and pong, binary messages, releasing locks while the connection stays open, lock expiry, competing tabs and stale confirmations.

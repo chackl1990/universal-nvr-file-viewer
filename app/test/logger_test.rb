@@ -2,7 +2,9 @@
 
 require 'minitest/autorun'
 require 'tmpdir'
-require_relative '../lib/web'
+require 'puma'
+require 'puma/server'
+require_relative '../lib/log'
 
 class LoggerTest < Minitest::Test
   def setup
@@ -40,42 +42,14 @@ class LoggerTest < Minitest::Test
     assert_equal Logger::FATAL, logger('fatal').level
   end
 
-  def test_supervisor_combines_ruby_and_caddy_without_raw_data
-    log = logger('debug', file: true)
-    out, err = capture_io do
-      input, output = IO.pipe
-      thread = log.follow(input, 'ruby')
-      child = NVR::Log.new(level: 'debug', relay: output)
-      child.info(:ready)
-      child.warn(:media_busy)
-      child.error(:request_failed, IOError.new('secret'))
-      output.close
-      thread.value
-      log.ingest('{"level":"info","msg":"server running"}', 'caddy')
-      log.ingest('{"level":"info","msg":"secret"}', 'caddy')
-      log.ingest('{"level":"warn","msg":"admin endpoint disabled","credentials":"secret"}', 'caddy')
-      log.ingest('{"level":"error","msg":"secret","request":{"uri":"/secret"}}', 'caddy')
-      log.ingest('Landlock ABI 3 or newer required (detected 0). WARNING: auto mode is running without Landlock.', 'ruby')
-      log.ingest('Error: secret', 'caddy')
-    end
-    assert_empty out
-    assert_equal %w[WARN ERROR WARN ERROR WARN ERROR], err.scan(/\[([A-Z]+)\]/).flatten
-    assert_includes err, '[caddy] - Caddy admin endpoint disabled.'
-    assert_includes err, '[landlock]'
-    assert_includes err, 'IOError'
-    assert_includes File.read(@path), 'Viewer service is listening.'
-    assert_includes File.read(@path), 'HTTPS server running.'
-    assert_equal 1, File.read(@path).scan('HTTPS server diagnostic details withheld.').length
-    refute_match(/secret|credentials|\{/, err + File.read(@path))
-  end
-
   def test_redacts_untrusted_messages_exceptions_and_http_server_output
     secret = "password=secret\n203.0.113.8 /private/camera.mp4"
     log = logger('debug', file: true)
     out, err = capture_io do
       log.info(secret)
       log.error(:request_failed, IOError.new(secret))
-      WEBrick::Log.new(log, WEBrick::Log::FATAL).fatal(secret)
+      writer = Puma::LogWriter.new($stdout, log, env: {})
+      writer.unknown_error(IOError.new(secret))
     end
     assert_includes err, 'IOError'
     assert_includes err, 'HTTP server failure'

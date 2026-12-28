@@ -1,6 +1,6 @@
 'use strict';
-// NaCl Box with one browser keypair per request. Keys are obtained via
-// the authenticated site HTTPS origin.
+// NaCl Box with one browser keypair per request. Plain HTTP does not
+// authenticate the server delivering the script and challenge key.
 const channel = (() => {
   const encode = new TextEncoder();
   const decode = new TextDecoder();
@@ -11,7 +11,7 @@ const channel = (() => {
     return bytes;
   };
   async function send(action, params = {}, signal) {
-    if (!self.isSecureContext || !self.nacl) throw Error('Use HTTPS.');
+    if (!self.nacl || !self.crypto?.getRandomValues) throw Error('Browser encryption is unavailable.');
     const challenge = await fetch('/challenge', {headers: {'X-Request': '1'}, signal});
     if (!challenge.ok) throw Error('Connection failed.');
     const {id, key} = await challenge.json();

@@ -1,12 +1,12 @@
 # Container logs
 
-Run `docker compose logs --tail=100 -f app` to follow the viewer. The supervisor formats Ruby, Caddy and Landlock diagnostics with a UTC timestamp, severity, source and English message. Docker receives warnings, errors and critical events on standard error. Debug and info messages are excluded from the console, including on installations that previously selected `NVR_LOG_LEVEL=info`.
+Run `docker compose logs --tail=100 -f app` to follow the viewer. The Ruby logger formats application diagnostics with a UTC timestamp, severity, source and English message. Docker receives warnings, errors and critical events on standard error. Debug and info messages are excluded from the console, including on installations that previously selected `NVR_LOG_LEVEL=info`.
 
 ```text
-2026-12-28 16:00:00 UTC [WARN]  [caddy] - Caddy admin endpoint disabled.
+2026-12-28 16:00:00 UTC [WARN]  [library.rb] - Camera scan incomplete. Check the camera status in the administration panel.
 ```
 
-Caddy's admin endpoint is disabled intentionally. This warning alone does not indicate a failed startup. Use `docker compose ps` to check health.
+For this warning, open **Cameras**, check the affected camera and use **Test connection and timestamp**. Use `docker compose ps` to check service health.
 
 ## Settings
 
@@ -32,6 +32,6 @@ The directory must be private (`0700`). Log files must be regular files with one
 
 ## Privacy
 
-The logger uses predefined messages and may include the exception class. It omits raw Caddy entries, exception text, backtraces, addresses, credentials, request data, camera names and recording paths. Diagnostic files and gzip archives are unencrypted. Protect the host directory and monitor available disk space.
+The logger uses predefined messages and may include the exception class. It omits exception text, backtraces, addresses, credentials, request data, camera names and recording paths. Diagnostic files and gzip archives are unencrypted. Protect the host directory and monitor available disk space.
 
 Docker's own logging driver may persist console output independently. These settings apply to the viewer's diagnostic files. The encrypted account and administration audit history remains separate.
