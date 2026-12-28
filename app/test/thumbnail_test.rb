@@ -80,6 +80,34 @@ class ThumbnailTest < Minitest::Test
     assert_empty Dir.children(File.dirname(@output))
   end
 
+  def test_nearly_black_recording_uses_brightest_candidate_from_one_read
+    video = recording("black:s=160x90:r=8:d=2," \
+                      "drawbox=x=0:y=0:w=8:h=8:color=white:t=fill," \
+                      "drawbox=x=100:y=50:w=10:h=10:color=white:t=fill:enable='eq(t,1)'", 'mkv')
+    reads = 0
+    assert NVR::Thumbnail.from_stream(@output) { |sink|
+      reads += 1
+      sink.call(File.binread(video))
+    }
+    assert_equal 1, reads
+    pixels = run_tool('ffmpeg', '-v', 'error', '-i', @output, '-pix_fmt', 'gray',
+                      '-threads', '1', '-f', 'rawvideo', '-')
+    assert_operator pixels.getbyte(55 * 160 + 105), :>, 180
+  end
+
+  def test_bright_frame_takes_priority_over_a_dark_candidate
+    video = recording("black:s=160x90:r=8:d=2,drawbox=w=8:h=8:color=white:t=fill," \
+                      "drawbox=color=lime:t=fill:enable='gte(t,1)'")
+    assert NVR::Thumbnail.generate(video, @output)
+    assert_green_preview
+  end
+
+  def test_rejects_oversized_and_truncated_decoded_frames
+    require 'stringio'
+    assert_nil NVR::Thumbnail.choose(StringIO.new("YUV4MPEG2 W642 H360 F20:1 C420jpeg\nFRAME\n"))
+    assert_nil NVR::Thumbnail.choose(StringIO.new("YUV4MPEG2 W640 H360 F20:1 C420jpeg\nFRAME\nshort"))
+  end
+
   def test_reject_playlist_disguised_as_video
     video = recording('lime:s=160x90:r=8:d=1')
     playlist = File.join(@dir, 'fake.mp4')

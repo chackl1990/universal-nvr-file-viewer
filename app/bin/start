@@ -2,9 +2,17 @@
 # frozen_string_literal: true
 
 require_relative '../lib/endpoint'
+require_relative '../lib/log'
 
 File.umask(0o077)
-endpoint = NVR::Endpoint.new
+log = NVR::LOG
+log.maintain
+begin
+  endpoint = NVR::Endpoint.new
+rescue URI::InvalidURIError, ArgumentError
+  log.critical(:invalid_endpoint)
+  exit 1
+end
 landlock = '/app/bin/landlock'
 proxy_env = {
   'HOME' => '/tls', 'XDG_DATA_HOME' => '/tls', 'XDG_CONFIG_HOME' => '/tls/config',
@@ -13,9 +21,19 @@ proxy_env = {
   'NVR_LANDLOCK' => ENV.fetch('NVR_LANDLOCK', 'required')
 }
 
-# The supervisor owns no listening sockets. Stop both siblings if either
-# exits so the container never stays up with only half the service running.
+# A single writer formats both services and rotates the optional daily log.
+readers = []
 children = {}
+launch = lambda do |name, *args, **options|
+  input, output = IO.pipe
+  readers << log.follow(input, name)
+  children[Process.spawn(*args, **options, out: output, err: output)] = name
+ensure
+  output&.close
+end
+
+# Stop both siblings if either exits so the container never stays up
+# with only half the service running.
 stopping = false
 terminate = lambda do
   children.each_key do |pid|
@@ -26,15 +44,32 @@ terminate = lambda do
 end
 %w[INT TERM].each { |sig| Signal.trap(sig) { stopping = true; terminate.call } }
 begin
-  children[Process.spawn(landlock, 'web', '/usr/bin/ruby', '/app/bin/server')] = 'Ruby'
-  children[Process.spawn(proxy_env, landlock, 'proxy', '/usr/bin/caddy', 'run',
-                         '--config', '/app/Caddyfile', '--adapter', 'caddyfile', unsetenv_others: true)] = 'Caddy'
-  unless stopping
-    pid, status = Process.wait2
-    child = children.delete(pid)
-    abort "#{child} exited unexpectedly (#{status})." unless stopping
+  launch.call('ruby', { 'NVR_LOG_RELAY' => '1' }, landlock, 'web', '/usr/bin/ruby', '/app/bin/server')
+  launch.call('caddy', proxy_env, landlock, 'proxy', '/usr/bin/caddy', 'run',
+              '--config', '/app/Caddyfile', '--adapter', 'caddyfile', unsetenv_others: true)
+  if log.file?
+    timer = Thread.new do
+      loop do
+        now = Time.now.utc
+        sleep [86_400 - now.to_i % 86_400, 60].min
+        log.maintain
+      end
+    end
   end
+  unless stopping
+    pid = Process.wait
+    children.delete(pid)
+    unless stopping
+      log.critical(:child_failed)
+      exit 1
+    end
+  end
+rescue StandardError => e
+  log.critical(:service_failed, e)
+  exit 1
 ensure
   terminate.call
   children.each_key { |pid| Process.wait(pid) }
+  readers.each(&:join)
+  timer&.kill
 end

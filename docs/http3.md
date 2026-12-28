@@ -22,6 +22,8 @@ Run `bash install.sh` for a new installation or `bash upgrade.sh` from an update
 
 ## Trust the local CA
 
+With the bundled Caddy defaults, the server certificate is valid for 12 hours. Caddy renews it automatically. The intermediate certificate lasts seven days and the local root lasts about ten years. Trust the public root certificate so that routine server certificate renewals require no changes on the browser or reverse proxy. Preserve `./data/tls` during upgrades.
+
 1. On the Docker host, copy **only the public root certificate** to a new file and check its fingerprint.
 
    ```sh

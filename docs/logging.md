@@ -1,22 +1,37 @@
-# Ruby service logs
+# Container logs
 
-Run `docker compose logs --tail=100 -f app` to follow the viewer. Ruby reports startup, shutdown and operational errors by default. Each line contains a UTC timestamp, severity, source script and an English message. Debug and info go to standard output. Warnings, errors and fatal events go to standard error. Caddy and the container launcher produce their own messages.
+Run `docker compose logs --tail=100 -f app` to follow the viewer. The supervisor formats Ruby, Caddy and Landlock diagnostics with a UTC timestamp, severity, source and English message. Docker receives warnings, errors and critical events on standard error. Debug and info messages are excluded from the console, including on installations that previously selected `NVR_LOG_LEVEL=info`.
+
+```text
+2026-12-28 16:00:00 UTC [WARN]  [caddy] - Caddy admin endpoint disabled.
+```
+
+Caddy's admin endpoint is disabled intentionally. This warning alone does not indicate a failed startup. Use `docker compose ps` to check health.
 
 ## Settings
 
-Edit `.env` and apply the changes with `docker compose up -d --wait app`. When upgrading from an earlier release, run `bash upgrade.sh` first so the installer can prepare the new private log directory.
+The following defaults in [Compose](../compose.yaml) keep application log files disabled.
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `NVR_LOG_LEVEL` | `info` | Minimum severity. Choose `debug`, `info`, `warn`, `error` or `fatal`. An unknown level falls back to `info`. |
-| `NVR_LOG_FILE` | `false` | Set to `true` to copy Ruby diagnostics to a daily file as well. |
+```dotenv
+NVR_LOG_LEVEL=warn
+NVR_LOG_FILE=false
+NVR_LOG_RETENTION_DAYS=30
+```
 
-For playback issues, temporarily select `debug`, reproduce the problem and check for a transfer start, completion or early disconnect. Seeking or closing a player can interrupt a transfer normally. Warnings identify busy transfer slots, storage failures and conversion failures. Return to `info` after testing.
+- `NVR_LOG_LEVEL` sets the minimum severity. Choose `debug`, `info`, `warn`, `error` or `critical`. The legacy value `fatal` means `critical`. An unknown level falls back to `warn`. The console always has a minimum level of `warn`.
+- `NVR_LOG_FILE=true` enables daily files. For detailed diagnostics temporarily use `NVR_LOG_LEVEL=debug` with file logging enabled. Check today's file for transfer starts, completions, interrupted streams and failed previews. Seeking or closing a player can interrupt a transfer normally.
+- `NVR_LOG_RETENTION_DAYS` sets the number of UTC calendar days to retain, including today. Use a positive integer. An invalid value falls back to 30. A value of 1 keeps only the current day.
 
-## Privacy and daily files
+Edit `.env` and run `docker compose up -d --wait app` to apply settings. When upgrading the code, use `bash upgrade.sh` first so the installer can prepare the private log directory and build the updated service.
 
-The Ruby logger uses predefined messages and may include the exception class. It omits exception text, backtraces, addresses, credentials, request data, camera names and recording paths. The encrypted account and administration audit history remains separate. Review other container output before sharing it.
+## Daily files and retention
 
-Daily files use `./data/logs/nvr-YYYY-MM-DD.log` on the host and `/data/logs` in the container. A new file starts with the first entry on each UTC day. The service requires a private directory (`0700`) and single-link regular files (`0600`) owned by the service account. If a file is unsafe or unwritable, the logger reports the problem once and continues on the console. Correct the permissions or free disk space, then restart the service to retry.
+The service writes `/data/logs/YYYY-MM-DD.log` in the container, corresponding to `./data/logs/YYYY-MM-DD.log` on the host. A file is created when the first matching entry arrives. At midnight UTC and on startup, the service compresses previous days to `.log.gz` and deletes daily files and archives outside the retention window. This also covers files named `nvr-YYYY-MM-DD.log` from earlier versions. Rotation runs even on quiet days. With file logging disabled, the service leaves existing files untouched.
 
-Daily files are plain text and stay outside encrypted backups. Monitor disk usage and apply your own retention policy. The viewer does not delete old log files.
+The directory must be private (`0700`). Log files must be regular files with one link, owned by the service account and accessible only to that account (`0600`). An unsafe or unwritable output disables file logging until restart. A compression failure leaves the source available. If both a plain file and an archive already exist for one date, the service preserves both until retention expires.
+
+## Privacy
+
+The logger uses predefined messages and may include the exception class. It omits raw Caddy entries, exception text, backtraces, addresses, credentials, request data, camera names and recording paths. Diagnostic files and gzip archives are unencrypted. Protect the host directory and monitor available disk space.
+
+Docker's own logging driver may persist console output independently. These settings apply to the viewer's diagnostic files. The encrypted account and administration audit history remains separate.

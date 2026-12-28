@@ -29,6 +29,7 @@ module NVR
       @render = ConditionVariable.new
       @requests = {}
       @due = {}
+      @last_scan = {}
       @batches = {}
       @priority = {}
       @failed = {}
@@ -61,12 +62,12 @@ module NVR
       @mutex.synchronize do
         removed = @indexes.reject! { |key, _| !cameras.key?(key) }
         @version += 1 if removed || (force && id && !cameras.key?(id))
-        [@requests, @due, @batches, @failed].each do |hash|
+        [@requests, @due, @last_scan, @batches, @failed].each do |hash|
           hash.delete_if { |key, _| !cameras.key?(key) }
         end
         cameras.each_key do |key|
           next if id && id != key
-          next if !force && @due.fetch(key, 0) > clock + INTERVAL - 30
+          next if !force && @last_scan[key] && clock - @last_scan[key] < 30
           @requests[key] = true
         end
         @scan.signal
@@ -222,19 +223,49 @@ module NVR
           end
         end
         camera = @store.read { |s| s['cameras'][id] }
-        next unless camera
-        @mutex.synchronize { @due[id] = clock + INTERVAL }
+        unless camera
+          @mutex.synchronize { @due.delete(id) }
+          next
+        end
+        # A browser refresh must not postpone the periodic retry, or turn
+        # an unreadable recording into a new FFmpeg job on every page load.
+        scheduled = @mutex.synchronize do
+          now = @last_scan[id] = clock
+          next false if @due[id] && @due[id] > now
+
+          @due[id] = now + INTERVAL
+          true
+        end
         index = discover(camera)
         LOG.warn(:scan_failed) if index.error
+        missing = missing_previews(index)
         next unless @store.read { |s| s['cameras'].dig(id, 'rev') == camera['rev'] }
         @mutex.synchronize do
           @version += 1
           @indexes[id] = index
-          @failed[id] = {}
-          @batches[id] = index.files.each_value
+          failures = @failed[id] ||= {}
+          failures.keep_if { |key, _| !scheduled && missing.key?(key) }
+          missing.delete_if { |key, _| failures.key?(key) }
+          # Keep the existing queue order even if the previous sweep is
+          # still running. Retry failed entries after outstanding jobs.
+          pending = @batches.fetch(id, {})
+          pending.keep_if { |key, _| missing.key?(key) }
+          pending.update(missing)
+          @batches[id] = pending
+          @priority.delete_if { |key, file| file.camera == id && !missing.key?(key) }
           @render.signal
         end
+        LOG.info(:scan_complete)
         prune(camera['name'], index) unless index.error
+      end
+    end
+
+    def missing_previews(index)
+      index.files.reject do |_, file|
+        return {} if @stop
+        Thumbnail.cached?(cache_path(file))
+      rescue SystemCallError, Invalid
+        false
       end
     end
 
@@ -284,23 +315,23 @@ module NVR
           return @priority.shift.last unless @priority.empty?
           if @batches.empty?
             @render.wait(@mutex)
-          else
-            id, batch = @batches.shift
-            begin
-              file = batch.next
-              @batches[id] = batch
-              return file
-            rescue StopIteration
-              next
-            end
+            next
           end
+          id, batch = @batches.shift
+          _key, file = batch.shift
+          @batches[id] = batch unless batch.empty?
+          return file if file
         end
       end
     end
 
     def render_loop
       while (file = next_file)
-        next if @mutex.synchronize { @failed.dig(file.camera, file.id) }
+        skip = @mutex.synchronize do
+          @failed.dig(file.camera, file.id) || !@indexes[file.camera]&.files&.key?(file.id)
+        end
+        next if skip
+
         begin
           path = cache_path(file)
           next if Thumbnail.cached?(path)
@@ -310,10 +341,11 @@ module NVR
         rescue SystemCallError, IOError, Invalid, ArgumentError
           success = false
         end
+        LOG.debug(:preview_failed) unless success
         @mutex.synchronize do
           @preview_version += 1
           @generated += 1 if success
-          @failed[file.camera][file.id] = true if !success && @failed[file.camera]
+          @failed[file.camera][file.id] = true if !success && @indexes[file.camera]&.files&.key?(file.id)
         end
       end
     end

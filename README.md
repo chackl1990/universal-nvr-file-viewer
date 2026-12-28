@@ -198,7 +198,7 @@ Open the printed HTTPS address and sign in with your existing account. Caddy iss
 | Missing state or key | Verify the project directory, Docker context and matching `./data/state`, `./data/config` and `./data/keys`. Restore a consistent snapshot if needed. Never initialize over existing data. |
 | Data preparation fails | Check disk space, ownership and permissions. Keep the private directories free of symbolic links, hard links and unrelated files. Avoid recursive permission changes. |
 | Playback asks for an active service worker or the browser cannot find a download | Run the upgrade script, hard-reload the tab and verify the [local CA](#6-verify-and-trust-the-local-certificate). The current player can stream over authenticated HTTPS. Forward `/stream/*`, `/challenge` and `/request` to Caddy if using another proxy. Disable proxy caching for these routes. |
-| Playback fails for one camera | Check **Cameras → Edit → Playback**, try **Compatibility mode** in the player and review [Ruby service logs](docs/logging.md). |
+| Playback fails for one camera | Check **Cameras → Edit → Playback**, try **Compatibility mode** in the player and review [container logs](docs/logging.md). |
 | No recordings or incorrect times | Check NAS permissions, protocol version, folder, extension list, filename pattern and time zone. Repeat **Test connection and timestamp**. |
 
 ## Upgrade an existing installation
@@ -274,13 +274,13 @@ When available, the service worker handles playback over the encrypted message c
 
 ### JPEG previews
 
-- Scans run at startup, after camera changes, when you open or refresh the archive, and every 30 minutes. The viewer combines repeat scans within 30 seconds. A single background worker prioritizes missing previews for visible recordings.
+- Scans run at startup, after camera changes, when you open or refresh the archive, and every 30 minutes. The browser can be closed. The viewer combines repeat scans within 30 seconds. Each scheduled scan checks every indexed recording and retries failures. Opening the archive leaves the next scheduled check in place. A single background worker prioritizes missing previews for visible recordings.
 - The app saves private JPEGs in `/data/cams/<camera-name>/previews/<recording-id>.jpg`. The longer edge is at most 640 pixels, typically 640 × 360 for 16:9 video. Smaller recordings keep their original resolution. A change to file size, modification time or camera source settings triggers a new preview. Completed scans remove stale previews.
-- FFmpeg samples every 500 ms until it finds a decodable frame that is not black. If every sampled frame is black or unreadable, the cache stays empty and the next scan retries. See [Frame checks and limits](docs/thumbnail.md).
+- FFmpeg samples every 500 ms. If no normally lit frame is available, the worker selects the brightest dark sample with visible content and lifts shadows in the JPEG. The original video stays unchanged. Completely black or undecodable recordings are retried every 30 minutes. See [Frame checks and limits](docs/thumbnail.md).
 
 ## Administration and deployment
 
-[Accounts, TOTP, IP rules and recovery](docs/auth.md) · [WebSockets and edit locks](docs/live.md) · [Ruby service logs](docs/logging.md) · [HTTPS and HTTP/3](docs/http3.md) · [App-Base v22 review](docs/app-base.md)
+[Accounts, TOTP, IP rules and recovery](docs/auth.md) · [WebSockets and edit locks](docs/live.md) · [Container logs](docs/logging.md) · [HTTPS and HTTP/3](docs/http3.md) · [App-Base v22 review](docs/app-base.md)
 
 | Variable in `.env` | Default | Purpose |
 | --- | --- | --- |
@@ -291,8 +291,9 @@ When available, the service worker handles playback over the encrypted message c
 | `NVR_LANDLOCK` | `required` | Require Landlock enforcement. Explicit `auto` permits operation without Landlock on unsupported kernels. |
 | `NVR_MAX_FILES` | `50000` | Maximum recordings indexed per camera, up to 64 cameras. Allow enough RAM for the index. |
 | `NVR_THUMBNAIL_TIMEOUT` | `300` | Seconds per FFmpeg preview run, from 1 to 3600 |
-| `NVR_LOG_LEVEL` | `info` | Minimum Ruby log severity, one of `debug`, `info`, `warn`, `error` or `fatal` |
-| `NVR_LOG_FILE` | `false` | Optionally write private daily UTC logs to `./data/logs` as well as the console |
+| `NVR_LOG_LEVEL` | `warn` | Minimum severity. Choose `debug`, `info`, `warn`, `error` or `critical`. Docker only shows warnings, errors and critical events. |
+| `NVR_LOG_FILE` | `false` | Enable daily UTC logs in `./data/logs/YYYY-MM-DD.log` with gzip rotation at midnight |
+| `NVR_LOG_RETENTION_DAYS` | `30` | Days to keep [daily logs and archives](docs/logging.md), including today. Only active when file logging is enabled. |
 | `NVR_DAILY_WRITE_MIB` | `1024` | Daily process write volume in MiB that triggers a warning on the System page |
 
 Apply changes with `docker compose up -d --wait app`. The old `NVR_TEMP_BYTES` setting can be removed from existing installations. One conversion and one preview can run concurrently. Restrict the storage servers and camera network to trusted systems. The internal Ruby listener stays on container loopback. NaCl Box message encryption relies on trusted delivery of the scripts and public key.
@@ -305,7 +306,7 @@ The service uses bind mounts under `./data` next to `compose.yaml`. Fresh instal
 | --- | --- | --- |
 | `./data/state` | `/data/state` | Encrypted application state and lock |
 | `./data/cams` | `/data/cams` | Per-camera JPEG previews |
-| `./data/logs` | `/data/logs` | Optional [daily Ruby logs](docs/logging.md) in plain text |
+| `./data/logs` | `/data/logs` | Optional [daily container logs](docs/logging.md) and gzip archives |
 | `./data/config` | `/config` | Installation marker |
 | `./data/keys` | `/keys` | Encryption key, read-only during normal operation |
 | `./data/tls` | `/tls` | Caddy certificates and private CA keys |

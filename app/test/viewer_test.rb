@@ -164,6 +164,46 @@ class ViewerTest < Minitest::Test
     assert_equal 1, @library.preview_version
   end
 
+  def test_scheduled_sweep_retries_failed_and_missing_previews_without_rewriting_valid_images
+    now = 100
+    @library.define_singleton_method(:clock) { now }
+    Dir.mkdir(File.join(@tmp, 'camera'))
+    %w[failed removed damaged valid].each { |name| File.write(File.join(@tmp, 'camera', "#{name}.mp4"), name) }
+    camera = @store.update { |s| NVR::Cameras.configure(s, 'camera_save', @camera) }
+    attempts = Hash.new(0)
+    jpeg = "\xff\xd8\xff".b + 'x' * 128 + "\xff\xd9".b
+    @library.define_singleton_method(:render) do |_, file, path|
+      attempts[file.path] += 1
+      next false if file.path == 'failed.mp4' && attempts[file.path] == 1
+      FileUtils.mkdir_p(File.dirname(path))
+      File.binwrite(path, jpeg)
+      true
+    end
+    @library.start
+    Timeout.timeout(5) { sleep 0.01 until @library.preview_version == 4 }
+    assert_equal 3, @library.generated
+    now += 1_790
+    @library.refresh
+    Timeout.timeout(5) { sleep 0.01 until @library.version == 2 }
+    user = { 'role' => 'admin', 'timezone' => 'UTC' }
+    assert_equal 1, @library.list(user, {})[:cameras].first['failed']
+    files = @library.list(user, {})[:items].to_h do |item|
+      _, file = @library.lookup(user, camera['id'], item[:id])
+      [file.path, @library.send(:cache_path, file)]
+    end
+    File.unlink(files.fetch('removed.mp4'))
+    File.binwrite(files.fetch('damaged.mp4'), 'partial')
+    now += 10
+    # Wake the real scheduler after advancing its monotonic clock. No
+    # browser request, preview call or manual camera refresh is made.
+    @library.instance_variable_get(:@mutex).synchronize { @library.instance_variable_get(:@scan).signal }
+    Timeout.timeout(5) { sleep 0.01 until @library.generated == 6 }
+    assert_equal 3, @library.version
+    assert_equal 1, attempts['valid.mp4']
+    assert_equal [1, 2, 2, 2], attempts.values.sort
+    assert files.values.all? { |file| NVR::Thumbnail.cached?(file) }
+  end
+
   def test_channel_binding_and_replay
     channel = NVR::Channel.new
     challenge = JSON.parse(channel.challenge('tab'))
