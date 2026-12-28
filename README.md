@@ -8,7 +8,7 @@ Search the archive by filename and filter by camera, date or file type. Play rec
 
 Follow these steps for a **new Linux installation**. If you already have accounts or camera settings, go to [Upgrade an existing installation](#upgrade-an-existing-installation).
 
-One container includes Ruby, Caddy, FFmpeg and the read-only storage reader. The default setup page is **[https://10.0.0.10:3000/setup](https://10.0.0.10:3000/setup)**. You can change the address before starting the service.
+One container includes Ruby, Caddy, FFmpeg and the read-only storage reader. Open **`https://<server-ip>:3000/setup`** using the LAN address of your Docker host. See [LAN address examples](#3-configure-the-lan-address) or [change the IP address after installation](#change-the-ip-address-after-installation).
 
 ### 1. Check the Docker host
 
@@ -60,25 +60,35 @@ Run the remaining host commands from the project root. Keep this layout when mov
 
 ### 3. Configure the LAN address
 
-For the default address, you can skip the copy command. The installer copies `.env.example` to `.env` only if `.env` is absent. To customize your address before installation, create the file now and open it in your preferred text editor.
+Create `.env` next to `compose.yaml` and open it in a text editor. The following command preserves an existing file.
 
 ```sh
 cp -n .env.example .env
 ```
 
-For direct browser access at `https://10.0.0.10:3000/setup`, use these settings.
+Set **`NVR_BIND`** to one IPv4 address assigned to the Docker host. If `ip -brief address` shows `192.168.1.50/24` on its LAN interface, omit the `/24` and use these settings for direct access.
 
 ```dotenv
-NVR_BIND=10.0.0.10
+NVR_BIND=192.168.1.50
 NVR_PORT=3000
 NVR_TRUSTED_PROXIES=
 NVR_LANDLOCK=required
 ```
 
-- **Address and port.** Set `NVR_BIND` to an address from step 1. Compose derives the HTTPS origin from the address and port. For example, `NVR_BIND=192.168.10.20` gives you `https://192.168.10.20:3000/setup`. Substitute your address in all examples below. For a DNS name, set `NVR_ORIGIN` to the exact HTTPS origin, including the port and excluding `/setup`. Port 3100 is reserved for Ruby.
+These addresses are examples. Use the row that matches your server or substitute its actual address.
+
+| Docker host (`NVR_BIND`) | First setup | Sign in |
+| --- | --- | --- |
+| `192.168.1.50` | `https://192.168.1.50:3000/setup` | `https://192.168.1.50:3000/` |
+| `192.168.178.20` | `https://192.168.178.20:3000/setup` | `https://192.168.178.20:3000/` |
+| `10.20.30.40` | `https://10.20.30.40:3000/setup` | `https://10.20.30.40:3000/` |
+| `172.16.5.20` | `https://172.16.5.20:3000/setup` | `https://172.16.5.20:3000/` |
+
+- **Address and port.** For access by IP, leave `NVR_ORIGIN` unset. Compose builds the HTTPS address from `NVR_BIND` and `NVR_PORT`. Port 3100 is reserved for Ruby.
+- **Optional DNS name.** Point the name at the Docker host and set `NVR_ORIGIN=https://camera.home.arpa:3000` using your own name and port. Keep `NVR_BIND` set to the host IP. Open `https://camera.home.arpa:3000/setup` using that name.
 - **Firewall.** Allow the selected port from the intended LAN over TCP for HTTPS and UDP for HTTP/3. Clients can fall back to HTTP/2 or HTTP/1.1 over TCP. Keep the service private.
 - **Direct clients.** Leave `NVR_TRUSTED_PROXIES=` empty. The bundled Caddy service requires no entry. Adding your PC or LAN here makes the app expect forwarding headers from ordinary browsers.
-- **Optional external proxy.** List only dedicated proxy addresses or CIDRs, for example `NVR_TRUSTED_PROXIES=10.0.1.5,10.0.2.0/28`. Check [trusted proxy requirements](docs/http3.md#trusted-reverse-proxies) before enabling this.
+- **Optional external proxy.** List only dedicated proxy addresses or CIDRs, for example `NVR_TRUSTED_PROXIES=192.168.1.5,172.16.8.0/28`. Check [trusted proxy requirements](docs/http3.md#trusted-reverse-proxies) before enabling this.
 
 ### 4. Install and start the viewer
 
@@ -131,7 +141,7 @@ openssl x509 -in "$HOME/nvr-root.crt" -noout -fingerprint -sha256
 
 1. Transfer `nvr-root.crt` over a trusted channel to each device that will use the viewer. Keep the private keys in the protected `./data/tls` directory.
 2. On each device, compare the certificate’s SHA-256 fingerprint with the value shown on the Docker host. Import the verified certificate into the browser or operating system’s trusted root store. Limit trust to the intended devices because this CA can issue certificates for other names.
-3. Open **[the setup page](https://10.0.0.10:3000/setup)** from your private network. Confirm that the address is correct and the browser shows no certificate warnings. See [Trust the local CA](docs/http3.md#trust-the-local-ca) for more detail.
+3. Open the **[first setup URL from step 3](#3-configure-the-lan-address)** for your server from the private network. Confirm that the address is correct and the browser shows no certificate warnings. See [Trust the local CA](docs/http3.md#trust-the-local-ca) for more detail.
 
 ### 7. Create the first administrator
 
@@ -151,7 +161,7 @@ ruby /app/bin/appctl setup-token
 
 Invoking Ruby explicitly also works when the script lacks execute permission. The token comes from the running service’s private socket. It is valid once, expires after ten minutes and becomes invalid on restart. Keep it out of logs and messages.
 
-Enter the token in **Setup token**, choose a username and an IANA time zone such as `Europe/Vienna`, then enter a new password of **10 to 256 characters** twice. Use a unique password. Predictable passwords and simple repeated patterns are rejected. Complete setup, return to [the sign-in page](https://10.0.0.10:3000/) and sign in. Set up two-factor authentication under **My account** and store the recovery codes securely. Check the active Landlock ABI under **System**.
+Enter the token in **Setup token**, choose a username and an IANA time zone such as `Europe/Vienna`, then enter a new password of **10 to 256 characters** twice. Use a unique password. Predictable passwords and simple repeated patterns are rejected. After setup, remove `/setup` from the URL and sign in. Set up two-factor authentication under **My account** and store the recovery codes securely. Check the active Landlock ABI under **System**.
 
 ### 8. Connect and test a camera
 
@@ -160,6 +170,18 @@ Enter the token in **Setup token**, choose a username and an IANA time zone such
 3. For a recording such as `Garden/North/20261005/063606.mp4`, enter `%Y%m%d/%H%M%S` as the pattern and `mp4` as the extension. Select the camera’s clock and time zone.
 4. Select **Test connection and timestamp**. Verify that the sample file and time are correct, then select **Save**. The test itself leaves the settings unchanged.
 5. Open the archive, wait for the first scan, and play a recording. Confirm the date, thumbnail and playback. Repeat for each camera. Use [Cameras and time zones](#cameras-and-time-zones) for other filename layouts.
+
+## Change the IP address after installation
+
+For an existing installation using `./data`, update `NVR_BIND` in `.env` to the new host IP. For direct IP access, remove any old `NVR_ORIGIN` override and leave `NVR_TRUSTED_PROXIES=` empty. If you use a DNS name, update its DNS record. Keep the existing `./data` directory and run these commands from the project root.
+
+```sh
+docker compose config --quiet
+docker compose up -d --force-recreate --wait app
+docker compose exec -T app printenv NVR_ORIGIN
+```
+
+Open the printed HTTPS address and sign in with your existing account. Caddy issues a certificate for the new address using the CA in `./data/tls`. If the old address still appears, check for exported shell variables overriding `.env`.
 
 ## Troubleshooting
 
@@ -247,10 +269,10 @@ For example, a viewer in `Europe/Vienna` sees `20261005/063606.mp4` at 06:36:06 
 
 | Variable in `.env` | Default | Purpose |
 | --- | --- | --- |
-| `NVR_BIND` | `10.0.0.10` | Private host address for TCP and UDP |
+| `NVR_BIND` | See [`.env.example`](.env.example) | [Docker host LAN address](#3-configure-the-lan-address) for TCP and UDP |
 | `NVR_PORT` | `3000` | HTTPS port on the host and in the container |
-| `NVR_ORIGIN` | `https://10.0.0.10:3000` | Exact HTTPS origin, derived from the bind address and port unless explicitly set |
-| `NVR_TRUSTED_PROXIES` | Empty | Comma-separated [trusted proxy IPs or CIDRs](docs/http3.md#trusted-reverse-proxies), e.g. `10.0.1.5,10.0.2.0/28,fd42:20::/64` |
+| `NVR_ORIGIN` | `https://<NVR_BIND>:<NVR_PORT>` | Exact HTTPS origin, derived from the bind address and port unless explicitly set |
+| `NVR_TRUSTED_PROXIES` | Empty | Comma-separated [trusted proxy IPs or CIDRs](docs/http3.md#trusted-reverse-proxies), e.g. `192.168.1.5,172.16.8.0/28,fd42:20::/64` |
 | `NVR_LANDLOCK` | `required` | Require Landlock enforcement. Explicit `auto` permits operation without Landlock on unsupported kernels. |
 | `NVR_TEMP_BYTES` | `536870912` | Maximum bytes per temporary video copy for conversion and preview generation with seeking |
 | `NVR_MAX_FILES` | `50000` | Maximum recordings indexed per camera, up to 64 cameras. Allow enough RAM for the index. |
