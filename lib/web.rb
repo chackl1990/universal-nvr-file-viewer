@@ -76,6 +76,12 @@ module NVR
         data = dispatch(action, params, ticket, ip, req, res)
         res.body = reply.json(data)
       end
+    rescue ClientIP::MissingClientAddress
+      res.status = 403
+      res['Content-Type'] = 'text/plain; charset=utf-8'
+      res.body = 'This connection is configured as a reverse proxy but supplied no client address. ' \
+                 'For direct access, remove this computer and its network from the trusted proxy list.'
+      warn 'HTTP 403: Missing forwarded client address. Check NVR_TRUSTED_PROXIES and the legacy NVR_TRUSTED_PROXY setting.'
     rescue Channel::Rejected, ClientIP::Rejected
       res.status = 403
       res.body = ''

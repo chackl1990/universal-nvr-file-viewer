@@ -123,11 +123,29 @@ class AuthTest < Minitest::Test
     end
   end
 
+  def test_password_length_at_setup_and_user_creation
+    ten = 'A9bx!mQ3tZ'
+    nine = ten[0, 9]
+    params = setup_params
+    error = assert_raises(Auth::Error) { @auth.setup(params.merge('password' => nine, 'confirm' => nine), IP) }
+    assert_includes error.message, '10 to 256'
+    assert @auth.setup(params.merge('password' => ten, 'confirm' => ten), IP)
+    admin = login(ADMIN.merge('password' => ten))
+    viewer = USER.merge('password' => 'Viewer4!yz')
+    save(admin, viewer, ten)
+    assert @auth.current(login(viewer, SECOND_IP))
+
+    max = 'x' * 255 + 'Z'
+    assert Auth::Password.valid?(Auth::Password.create(max, max), max)
+    assert_raises(Auth::Error) { Auth::Password.create(max + 'a', max + 'a') }
+    assert_raises(Auth::Error) { Auth::Password.create('password12', 'password12') }
+  end
+
   def test_password_change_ends_all_sessions
     admin = install
     other = login
-    assert_raises(Auth::Error) { @auth.manage('password', protected_change('short'), admin, IP) }
-    password = 'Another private test password'
+    assert_raises(Auth::Error) { @auth.manage('password', protected_change('A9bx!mQ3t'), admin, IP) }
+    password = 'A9bx!mQ3tZ'
     @auth.manage('password', protected_change(password), admin, IP)
     assert_nil @auth.current(other)
     assert_nil @auth.current(admin)

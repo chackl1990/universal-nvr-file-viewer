@@ -6,33 +6,170 @@ Search the archive by filename and filter by camera, date or file type. Play rec
 
 ## Quick start on the LAN
 
-One Linux container runs the Ruby application, Caddy, FFmpeg and the read-only storage reader. **HTTPS is enabled by default on port 3000**, with HTTP/3 over UDP and HTTP/2 or HTTP/1.1 over TCP. [Landlock](docs/landlock.md) separates the web, proxy, storage and media processes. Use Docker Engine and Docker Compose v2.24.4 or later.
+Follow these steps for a **new Linux installation**. If you already have accounts or camera settings, go to [Upgrade an existing installation](#upgrade-an-existing-installation).
 
-Compose publishes the service on **10.0.0.10**. The host must own this IP. For a different LAN address, copy [`.env.example`](.env.example) to `.env`, change `NVR_BIND` and use that address below. Allow TCP and UDP port 3000 through the firewall from the intended LAN. See [HTTPS, proxy networks and migration](docs/http3.md) before upgrading an existing deployment.
+One container includes Ruby, Caddy, FFmpeg and the read-only storage reader. The default setup page is **[https://10.0.0.10:3000/setup](https://10.0.0.10:3000/setup)**. You can change the address before starting the service.
 
-Run the following commands from the project directory. Check for **Landlock ABI 3 or newer** before continuing. On an unsupported kernel the default service refuses to start. See the [host requirements and compatibility mode](docs/landlock.md#check-the-deployment-host).
+### 1. Check the Docker host
+
+Use a Linux host with a stable private IP address, Docker Engine and Docker Compose **v2.24.4 or newer**. Install [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/) for your distribution if necessary. You also need OpenSSL to check the certificate and a browser with JavaScript and service workers enabled.
+
+Run these commands on the Docker host using an account authorized to manage Docker.
 
 ```sh
+docker version
+docker compose version
+ip -brief address
+```
+
+Check that Docker reports a running server. Identify the LAN address that other devices can reach. The host needs Internet access for the image build and network access to the NAS for playback. Prepare a dedicated read-only NAS account or export restricted to the camera folders.
+
+### 2. Get the project
+
+**With Git**, clone the repository and enter the project directory.
+
+```sh
+git clone https://github.com/chackl1990/universal-nvr-file-viewer.git
+cd universal-nvr-file-viewer
+```
+
+**With a ZIP**, extract the entire source archive on the Linux host, including hidden files. After downloading the [GitHub main branch ZIP](https://github.com/chackl1990/universal-nvr-file-viewer/archive/refs/heads/main.zip), use the following commands. Adjust the archive name if your browser saved it under another name.
+
+```sh
+unzip universal-nvr-file-viewer-main.zip
+cd universal-nvr-file-viewer-main
+```
+
+For a release ZIP, use the actual filename and extracted directory. Run the remaining host commands from the directory containing `Dockerfile`, `compose.yaml`, `compose.maintenance.yaml` and [`.env.example`](.env.example).
+
+### 3. Configure the LAN address
+
+Create `.env` from the example if it does not already exist. Open it in your preferred text editor.
+
+```sh
+cp -n .env.example .env
+```
+
+For direct browser access at `https://10.0.0.10:3000/setup`, use these settings.
+
+```dotenv
+NVR_BIND=10.0.0.10
+NVR_PORT=3000
+NVR_TRUSTED_PROXIES=
+NVR_LANDLOCK=required
+```
+
+- **Address and port.** Set `NVR_BIND` to an address from step 1. Compose derives the HTTPS origin from the address and port. For example, `NVR_BIND=192.168.10.20` gives you `https://192.168.10.20:3000/setup`. Substitute your address in all examples below. For a DNS name, set `NVR_ORIGIN` to the exact HTTPS origin, including the port and excluding `/setup`. Port 3100 is reserved for Ruby.
+- **Firewall.** Allow the selected port from the intended LAN over TCP for HTTPS and UDP for HTTP/3. Clients can fall back to HTTP/2 or HTTP/1.1 over TCP. Keep the service private.
+- **Direct clients.** Leave `NVR_TRUSTED_PROXIES=` empty. The bundled Caddy service requires no entry. Adding your PC or LAN here makes the app expect forwarding headers from ordinary browsers.
+- **Optional external proxy.** List only dedicated proxy addresses or CIDRs, for example `NVR_TRUSTED_PROXIES=10.0.1.5,10.0.2.0/28`. Check [trusted proxy requirements](docs/http3.md#trusted-reverse-proxies) before enabling this.
+
+### 4. Validate the configuration, build and check Landlock
+
+```sh
+docker compose config --quiet
+docker compose -f compose.yaml -f compose.maintenance.yaml config --quiet
 docker compose build app
 docker compose run --rm --no-deps app /app/bin/landlock --abi
 ```
 
-Initialize an **empty installation only** using the offline maintenance override. This one-off command uses the same image, with networking disabled. Start the regular service after the command exits.
+The first two commands should finish without errors. The last command prints the Landlock ABI available inside the container.
+
+| Result | Next step |
+| --- | --- |
+| 3 or higher | Keep `NVR_LANDLOCK=required`. Continue to startup to verify that the kernel accepts the profiles. |
+| 0, 1 or 2 | The default service refuses to start. Choose a host kernel and runtime with ABI 3 or newer. |
+| Error or exit code 125 | Check the host security policy and runtime logs. Resolve the cause before continuing. |
+
+For an isolated compatibility test on an unsupported kernel, you can explicitly set `NVR_LANDLOCK=auto`. **This permits startup without Landlock process isolation on ABI 0–2.** On supported kernels, `auto` still enforces the profiles. A failed rule installation stops startup in either mode. See [host requirements and compatibility mode](docs/landlock.md#check-the-deployment-host).
+
+### 5. Initialize once and start the service
+
+**Run initialization only on a fresh installation with empty volumes.** The maintenance override starts a temporary container without network access. It creates the installation marker, encryption key and initial state.
 
 ```sh
 docker compose -f compose.yaml -f compose.maintenance.yaml run --rm app ruby bin/maintenance init
+```
+
+Wait for `Installation initialized.` before starting the regular service. This step creates the encryption key for stored data. You will request a separate, temporary setup token in step 7.
+
+```sh
 docker compose up -d --wait app
 docker compose ps
+docker compose exec -T app ruby /app/bin/healthcheck
+```
+
+The app should report `healthy`. The last command checks the Ruby backend and makes a certificate-verified HTTPS request through Caddy. It exits silently on success. If startup fails, inspect `docker compose logs --tail=100 app` and [troubleshoot the installation](#troubleshooting). Keep the existing volumes intact.
+
+### 6. Verify and trust the local certificate
+
+Caddy creates a local certificate authority (CA). Export **only its public root certificate** on the Docker host. Choose a new output filename if the one below already exists.
+
+```sh
 docker compose exec -T app cat /tls/caddy/pki/authorities/local/root.crt > "$HOME/nvr-root.crt"
 openssl x509 -in "$HOME/nvr-root.crt" -noout -fingerprint -sha256
 ```
 
-1. [Verify and trust the local CA](docs/http3.md#trust-the-local-ca) on your device. Open **[https://10.0.0.10:3000/setup](https://10.0.0.10:3000/setup)** from the private network. The old HTTP link redirects to HTTPS. The browser requires JavaScript and service workers.
-2. Run `docker compose exec app appctl setup-token` in a private terminal. The single-use token expires after ten minutes. Keep it out of logs and messages.
-3. Create an administrator account. Choose a time zone and a new password of 15 to 256 characters. Sign in at `/` and set up two-factor authentication under **My account**.
-4. Open **Cameras → Add camera**. Enter the share and the camera folder separately. Select **Test connection and timestamp** to read a sample recording and check its date and time. The test leaves the configuration unchanged. Select **Save** to apply your settings.
+1. Transfer `nvr-root.crt` over a trusted channel to each device that will use the viewer. Keep the private keys in the protected `tls` volume.
+2. On each device, compare the certificate’s SHA-256 fingerprint with the value shown on the Docker host. Import the verified certificate into the browser or operating system’s trusted root store. Limit trust to the intended devices because this CA can issue certificates for other names.
+3. Open **[the setup page](https://10.0.0.10:3000/setup)** from your private network. Confirm that the address is correct and the browser shows no certificate warnings. See [Trust the local CA](docs/http3.md#trust-the-local-ca) for more detail.
 
-Existing installations retain their configuration across restarts. The service stops if the data is missing or belongs to a different installation. Never reinitialize an existing installation. When migrating from the PHP application, configure camera folders and permissions again in the new interface. PHP sessions, password files and private previews are excluded from migration.
+### 7. Create the first administrator
+
+With the setup form open, request a token in a private terminal. **Choose one of these commands.** Each new request replaces the previous token.
+
+On the Docker host, from the project directory, run the following command.
+
+```sh
+docker compose exec app ruby /app/bin/appctl setup-token
+```
+
+If you are already in the **running app container’s shell**, for example through a NAS container console, run this command instead.
+
+```sh
+ruby /app/bin/appctl setup-token
+```
+
+Invoking Ruby explicitly also works when the script lacks execute permission. The token comes from the running service’s private socket. It is valid once, expires after ten minutes and becomes invalid on restart. Keep it out of logs and messages.
+
+Enter the token in **Setup token**, choose a username and an IANA time zone such as `Europe/Vienna`, then enter a new password of **10 to 256 characters** twice. Use a unique password. Predictable passwords and simple repeated patterns are rejected. Complete setup, return to [the sign-in page](https://10.0.0.10:3000/) and sign in. Set up two-factor authentication under **My account** and store the recovery codes securely. Check the active Landlock ABI under **System**.
+
+### 8. Connect and test a camera
+
+1. Open **Cameras → Add camera**. Choose SMB or NFS and give the camera a unique name.
+2. Enter the server, share or export, and relative folder separately. For example, use SMB server `nas.lan`, share `Cameras` and folder `Garden/North`. Supply the read-only credentials. For NFS, see [Storage access](docs/storage.md).
+3. For a recording such as `Garden/North/20261005/063606.mp4`, enter `%Y%m%d/%H%M%S` as the pattern and `mp4` as the extension. Select the camera’s clock and time zone.
+4. Select **Test connection and timestamp**. Verify that the sample file and time are correct, then select **Save**. The test itself leaves the settings unchanged.
+5. Open the archive, wait for the first scan, and play a recording. Confirm the date, thumbnail and playback. Repeat for each camera. Use [Cameras and time zones](#cameras-and-time-zones) for other filename layouts.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Cannot bind the address or port | Confirm `NVR_BIND` appears in `ip -brief address`. Check for a port conflict and allow the selected TCP and UDP port on the LAN. |
+| Both `/` and `/setup` return 403 | For direct access, clear `NVR_TRUSTED_PROXIES`, remove legacy `NVR_TRUSTED_PROXY` and check shell overrides. Run `docker compose up -d --force-recreate --wait app` to apply the change. See [Fix a 403 on both pages](docs/http3.md#fix-a-403-on-both-pages). |
+| Certificate warning | Check the exact hostname or IP, port, device clock and verified CA fingerprint. Resolve warnings before entering credentials. |
+| Token unavailable, invalid or expired | Check `docker compose ps`. Use the running app container and request a fresh token. Only the newest token works. After setup, use `/` to sign in or follow [local recovery](docs/auth.md). |
+| Permission denied when requesting a token | Use the explicit Ruby command in step 7. Check access to the Docker daemon on the host and use the app’s configured user in the container. |
+| Missing state or key | Check the Compose project name and the original `data`, `config` and `keys` volumes. The app stops if they are missing or mismatched. Never reinitialize an existing installation. |
+| No recordings or incorrect times | Check NAS permissions, protocol version, folder, extension list, filename pattern and time zone. Repeat **Test connection and timestamp**. |
+
+## Upgrade an existing installation
+
+1. Record your current version, project name and `.env` settings. Keep the same Docker host, Compose project name and named volumes. For a previous two-container installation, first follow [HTTPS, proxy networks and migration](docs/http3.md#migrating-from-the-two-container-deployment).
+2. Stop the old service with its existing Compose files. Take a [verified backup and a consistent volume snapshot](#backup-and-recovery) with the old version. When following the backup example, skip its final `docker compose start app` command so the service stays stopped during the upgrade. Preserve `data`, `config`, `keys`, `tls` and `backups`. **Never run `docker compose down -v` or the initialization command during an upgrade.**
+3. For Git, review `git status`, preserve local changes and run `git pull --ff-only` on your deployment branch. For a ZIP, extract into a new directory and bring over the existing `.env`. Compare it with the new `.env.example`. Preserve any custom Compose project name or `-p` option.
+4. In the updated project directory, repeat step 4 to validate, build and check Landlock. Start the new image with the existing volumes.
+
+   ```sh
+   docker compose up -d --wait app
+   docker compose ps
+   docker compose exec -T app ruby /app/bin/healthcheck
+   ```
+
+5. If the CA changed, verify and trust the new root. Sign in with an existing account and verify camera access, playback, permissions and the active Landlock ABI. If the upgrade fails, keep access restricted while you restore the previous image and matching volume snapshot.
+
+For migration from the PHP application, configure camera folders and permissions again in the new interface. PHP sessions, password files and private previews are excluded from migration.
 
 ## Cameras and time zones
 

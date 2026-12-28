@@ -17,8 +17,8 @@ const check = (label,name,yes=false,value='1') => '<label class="check"><input t
   name + '" value="' + esc(value) + '"' + (yes ? ' checked' : '') + '>' + esc(label) + '</label>';
 const password = field('Your current password','current_password','','type="password" autocomplete="current-password" required');
 const newPassword = optional => {
-  const options = 'type="password" autocomplete="new-password" minlength="15" maxlength="256" ' + (optional ? '' : 'required');
-  return pair(field('New password','password','',options,optional ? 'Leave blank to keep the current password.' : 'At least 15 characters.'),
+  const options = 'type="password" autocomplete="new-password" minlength="10" maxlength="256" ' + (optional ? '' : 'required');
+  return pair(field('New password','password','',options,optional ? 'Leave blank to keep the current password.' : 'At least 10 characters.'),
     field('Confirm password','confirm','',options));
 };
 const timezone = zone => field('Time zone','timezone',zone || state.user.timezone,'required', 'IANA time zone, e.g. Europe/Vienna');

@@ -7,12 +7,13 @@ module NVR
   # it observed. Only explicitly trusted peers can report further hops.
   class ClientIP
     class Rejected < StandardError; end
+    class MissingClientAddress < Rejected; end
 
     PRIVATE_NETWORKS = %w[10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7].map { |cidr| IPAddr.new(cidr) }.freeze
 
     def initialize(env = ENV)
-      list = env['NVR_TRUSTED_PROXIES'].to_s.strip
-      list = env['NVR_TRUSTED_PROXY'].to_s.strip if list.empty?
+      # An explicitly empty list selects direct access even on upgrades.
+      list = env.fetch('NVR_TRUSTED_PROXIES') { env['NVR_TRUSTED_PROXY'] }.to_s.strip
       @trusted = list.split(',', -1).map { |item| network(item.strip) }
     rescue Rejected
       raise ArgumentError, 'Invalid trusted proxy configuration. Use comma-separated IP addresses or CIDR networks narrower than /0.'
@@ -28,7 +29,10 @@ module NVR
       # A chain of trusted proxies alone cannot identify the client. Never
       # fall back to a second identity header when a supplied chain is invalid.
       forwarded = req['x-nvr-forwarded'].to_s
-      hops = forwarded.empty? ? [req['x-nvr-real']] : forwarded.split(',', -1)
+      real = req['x-nvr-real'].to_s
+      raise MissingClientAddress if forwarded.empty? && real.empty?
+
+      hops = forwarded.empty? ? [real] : forwarded.split(',', -1)
       client = hops.map { |hop| address(hop) }.reverse_each.find { |ip| !trusted?(ip) }
       raise Rejected unless client
 

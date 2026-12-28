@@ -49,17 +49,48 @@ class ClientIPTest < Minitest::Test
   end
 
   def test_legacy_setting_and_mapped_network
-    @clients = ClientIP.new('NVR_TRUSTED_PROXY' => '::ffff:192.0.2.0/120', 'NVR_TRUSTED_PROXIES' => '')
+    @clients = ClientIP.new('NVR_TRUSTED_PROXY' => '::ffff:192.0.2.0/120')
     assert_equal '10.1.1.1', resolve('192.0.2.10', '10.1.1.1')
     @clients = ClientIP.new('NVR_TRUSTED_PROXY' => '192.0.2.10', 'NVR_TRUSTED_PROXIES' => '192.0.2.20')
     assert_equal '192.0.2.10', resolve('192.0.2.10', '10.1.1.1')
+  end
+
+  def test_direct_lan_access_after_clearing_proxy_list
+    Dir.mktmpdir do |dir|
+      store = NVR::Store.new(data: dir, config: dir, keys: dir, create: true)
+      auth = NVR::Auth.new(store)
+      peer = '10.0.0.42'
+      legacy = { 'NVR_TRUSTED_PROXY' => '10.0.0.0/24' }
+      @clients = ClientIP.new(legacy)
+      web = build_web(store, auth)
+      _, log = capture_io do
+        %w[/ /setup].each do |path|
+          denied = send_request(web, request(path, peer, '', ''))
+          assert_equal 403, denied.status
+          assert_includes denied.body, 'trusted proxy list'
+          refute_includes denied.body, peer
+        end
+      end
+      assert_includes log, 'NVR_TRUSTED_PROXIES'
+      refute_includes log, peer
+
+      @clients = ClientIP.new(legacy.merge('NVR_TRUSTED_PROXIES' => ''))
+      web = build_web(store, auth)
+      assert_equal peer, resolve(peer, '127.0.0.1')
+      assert_equal 200, send_request(web, request('/', peer)).status
+      assert_equal 200, send_request(web, request('/setup', peer)).status
+      assert_equal 403, send_request(web, request('/setup', '203.0.113.8', peer)).status
+    ensure
+      store&.close
+    end
   end
 
   def test_invalid_network_or_chain_fails_closed
     %w[example.org 192.0.2.1:80 10.1.1.0/33 ::/129 0.0.0.0/0 ::/0 10.0.0.1, ::ffff:192.0.2.0/96].each do |bad|
       assert_raises(ArgumentError) { ClientIP.new('NVR_TRUSTED_PROXIES' => bad) }
     end
-    [nil, '192.0.2.32', '192.0.2.10,2001:db8:de::1', '10.0.0.1,', '127.0.0.1,,192.0.2.10',
+    assert_raises(ClientIP::MissingClientAddress) { resolve('192.0.2.10') }
+    ['192.0.2.32', '192.0.2.10,2001:db8:de::1', '10.0.0.1,', '127.0.0.1,,192.0.2.10',
      'unknown, 10.0.0.1', '10.0.0.0/8', '[::1]', 'fe80::1%lo', '10.0.0.5:443'].each do |bad|
       assert_raises(ClientIP::Rejected) { resolve('192.0.2.10', bad) }
     end

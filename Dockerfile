@@ -18,7 +18,6 @@ RUN --mount=type=secret,id=ca,mode=0444 \
 COPY lib/storage/reader.c lib/storage/
 RUN cc -std=c11 -O2 -Wall -I/usr/include/samba-4.0 -o lib/storage/reader lib/storage/reader.c -lsmbclient -lnfs
 
-
 RUN --mount=type=bind,source=lib/landlock.c,target=/src/landlock.c \
     cc -std=c11 -O2 -Wall -Wextra -o /landlock /src/landlock.c
 
@@ -39,7 +38,8 @@ ENV HOME=/tmp PATH="/app/bin:${PATH}"
 FROM scratch AS source
 COPY lib /lib
 COPY public /public
-COPY bin /bin
+# ZIP extractors and non-Unix filesystems may discard executable bits.
+COPY --chmod=0755 bin /bin
 COPY --from=build /landlock /bin/landlock
 COPY LICENSE docs/TweetNaCl.LICENSE Caddyfile /
 

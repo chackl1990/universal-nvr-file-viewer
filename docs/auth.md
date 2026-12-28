@@ -3,10 +3,18 @@
 ## First-time setup
 
 1. Follow the [README](../README.md) to initialize the installation and start the service. Check that you are connecting to the right server. Use [HTTPS with a trusted certificate](http3.md) from the private network.
-2. Open `/setup`, then run `docker compose exec app appctl setup-token` in a private terminal. Keep the output confidential. Each new token replaces the previous one. It expires after ten minutes or when the service restarts, whichever comes first.
-3. Enter the token in the setup form. Choose a username and an IANA time zone such as `Europe/Vienna`. Use a password manager to generate a random password of 15 to 256 characters and enter it twice. Select **Sign in** on the login page, then set up a second factor under **My account**.
+2. Open `/setup` after the last container restart. In a private terminal on the Docker host, run the following command from the project directory.
+
+   ```sh
+   docker compose exec app ruby /app/bin/appctl setup-token
+   ```
+
+   If you are already in the running app container's shell, run `ruby /app/bin/appctl setup-token` there instead. Keep the output confidential. Each new token replaces the previous one. It expires after ten minutes or when the service restarts, whichever comes first.
+3. Enter the token in the **Setup token** field. Choose a username and an IANA time zone such as `Europe/Vienna`. Use a password manager to generate a random password of 10 to 256 characters and enter it twice. Select **Sign in** on the login page, then set up a second factor under **My account**.
 
 The service issues tokens on demand through a local Unix socket in its private runtime directory. It closes the socket after creating the first account. That account has administrator privileges. Administrators cannot delete, disable or demote their own accounts.
+
+If an older image reports `Permission denied` or `executable file not found` for `appctl`, use the Ruby command above. It works even when the script lost its executable bit during extraction. Rebuilding the updated image restores the executable bits. Do not initialize the installation again.
 
 Both the setup page and the encrypted setup action require a private or loopback source address. See [trusted reverse proxies](http3.md#trusted-reverse-proxies) before placing another proxy in front of Caddy.
 

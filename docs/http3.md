@@ -38,10 +38,23 @@ Leave `NVR_TRUSTED_PROXIES` empty for direct access. Additional proxies must use
 NVR_TRUSTED_PROXIES=10.0.1.5,10.0.2.0/28,192.168.40.8/30,fd42:20::/64
 ```
 
-- Trust only dedicated proxy addresses. A trusted peer can report the client's identity. Avoid trusting an entire client LAN, shared NAT gateway or Docker bridge. Keep container loopback out of the list because the local health check connects directly to Caddy without forwarding headers. The old singular `NVR_TRUSTED_PROXY` is accepted when the new setting is empty. Invalid values and all-address `/0` ranges prevent startup.
+- Trust only dedicated proxy addresses. A trusted peer can report the client's identity. Avoid trusting an entire client LAN, shared NAT gateway or Docker bridge. Keep container loopback out of the list because the local health check connects directly to Caddy without forwarding headers. The old singular `NVR_TRUSTED_PROXY` is accepted only when `NVR_TRUSTED_PROXIES` is unset. An explicitly empty list disables external proxy trust. Invalid values and all-address `/0` ranges prevent startup.
 - Caddy overwrites the internal peer headers. Ruby ignores forwarded addresses from untrusted peers. For trusted peers, the app reads `X-Forwarded-For` from right to left, skips trusted hops and uses the first untrusted IP. If the chain is absent, it checks `X-Real-IP`. A malformed chain or one that provides no untrusted client fails closed with HTTP 403.
 - The outermost trusted proxy must discard unverified client-supplied forwarding headers and set the real client IP. Subsequent proxies must append the verified peer. Check the addresses shown under **Sessions** from two devices before relying on IP rules. If container networking hides the client behind a private gateway, enforce access on the host firewall or a trusted upstream proxy.
 - Setup requires a loopback, RFC 1918 IPv4 or IPv6 unique local address. The same check applies when submitting the encrypted setup request. The one-time token is always required. Once installed, the setup page is unavailable.
+
+## Fix a 403 on both pages
+
+When a PC connects directly to `https://10.0.0.10:3000`, its browser sends no forwarded client address. If the PC or a network containing it appears in the trusted proxy list, the server rejects the request before displaying either page. The bundled Caddy proxy needs no entry in this list.
+
+For direct access, set `NVR_TRUSTED_PROXIES=` in `.env` and remove any legacy `NVR_TRUSTED_PROXY` setting. Check for shell or deployment overrides. From the Compose project directory, recreate the app with its existing volumes and check the effective setting.
+
+```sh
+docker compose up -d --force-recreate --wait app
+docker compose exec -T app printenv NVR_TRUSTED_PROXIES
+```
+
+The second command should print a blank line. A restart alone retains the old environment. Keep the existing installation and request a new setup token if needed. If you also use a separate reverse proxy, list only its addresses and verify that it sends the real client IP. A trusted proxy that omits the client address still receives 403 to protect private setup.
 
 ## Verification
 

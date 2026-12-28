@@ -8,6 +8,8 @@ module NVR
     # Debian's maintained reference implementation. The encoded PHC string
     # includes algorithm, cost, salt and verifier. Only Store persists it.
     module Password
+      LENGTH = (10..256).freeze
+
       extend Fiddle::Importer
       dlload 'libargon2.so.1'
       extern 'int argon2id_hash_encoded(unsigned int, unsigned int, unsigned int, void*, size_t, void*, size_t, size_t, void*, size_t)'
@@ -15,8 +17,8 @@ module NVR
 
       def self.create(value, confirmation)
         raise Error, 'The passwords do not match.' unless value == confirmation
-        unless value.is_a?(String) && value.length.between?(15, 256)
-          raise Error, 'The password must be 15 to 256 characters long.'
+        unless value.is_a?(String) && LENGTH.cover?(value.length)
+          raise Error, "The password must be #{LENGTH.min} to #{LENGTH.max} characters long."
         end
         if value.match?(/\A(?:(.{1,8})\1+|\s*|(?:password|passwort|qwerty|qwertz|administrator|changeme)[\d\W]*)\z/i)
           raise Error, 'Choose a less predictable password.'
@@ -31,7 +33,7 @@ module NVR
       end
 
       def self.valid?(encoded, password)
-        password.is_a?(String) && password.length <= 256 && argon2id_verify(encoded, password, password.bytesize).zero?
+        password.is_a?(String) && password.length <= LENGTH.max && argon2id_verify(encoded, password, password.bytesize).zero?
       end
     end
   end
