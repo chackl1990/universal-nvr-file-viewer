@@ -114,21 +114,53 @@ def check(page, mode):
         assert headings.all_text_contents() == [
             "Monday, 30 March 2026 (Today)", "Sunday, 29 March 2026 (Yesterday)"
         ]
+        toggle = headings.first.get_by_role("button")
+        toggle.press("Space")
+        assert page.locator(".day-clips").first.is_hidden()
         page.evaluate("Date.now=()=>Date.UTC(2026,2,30,22,1); updateDates()")
         assert headings.all_text_contents() == [
             "Monday, 30 March 2026 (Yesterday)", "Sunday, 29 March 2026"
         ]
+        assert toggle.get_attribute("aria-expanded") == "false"
+        assert page.evaluate("document.activeElement.matches('.day-toggle')")
+        page.keyboard.press("Enter")
+        assert page.locator(".day-clips").first.is_visible()
         assert page.evaluate("fixture.pages") == [1]
+    elif mode == "collapse":
+        decoded(page, 24)
+        page.evaluate("fixture.remember()")
+        toggle = page.get_by_role("button", name="Monday, 5 October 2026")
+        clips = page.locator("#" + toggle.get_attribute("aria-controls"))
+        assert toggle.get_attribute("aria-expanded") == "true"
+        toggle.click()
+        assert clips.is_hidden() and page.locator(".day-clips").nth(1).is_visible()
+        page.evaluate("fixture.insert(); fixture.tick('change')")
+        page.wait_for_function("document.querySelector('.day-clips').children.length===7")
+        assert clips.is_hidden() and toggle.get_attribute("aria-expanded") == "false"
+        assert page.evaluate("fixture.batches.length") == 1
+        toggle.click()
+        decoded(page, 24)
+        assert clips.is_visible() and page.evaluate("fixture.retained()") == 23
+        assert page.evaluate("fixture.batches.slice(1)") == [[0]]
+        assert not page.evaluate("fixture.transfers")
     elif mode == "scroll":
         page.wait_for_selector("#gallery img")
         assert 0 < page.locator("#gallery img").count() < 24
+        second = page.locator(".recording-day").nth(1)
+        second.locator("h2 button").click()
+        # Closing the day can bring the next page into view before we scroll.
         for count in (48, 72):
             page.evaluate("window.scrollTo(0,document.documentElement.scrollHeight)")
-            page.wait_for_function("n => document.querySelectorAll('#gallery .clip').length===n", arg=count)
+            page.wait_for_function("n => document.querySelectorAll('#gallery .clip').length>=n", arg=count)
         assert page.evaluate("fixture.pages") == [1, 2, 3]
         # Each of the two page boundaries falls in the middle of a day.
         headings = page.locator("#gallery h2").all_text_contents()
         assert len(headings) == len(set(headings)) == 4, headings
+        assert second.locator(".clip").count() == 24
+        assert second.locator(".day-clips").is_hidden()
+        assert not page.evaluate("fixture.batches.flat().some(id=>id>=25 && id<=30)")
+        second.locator("h2 button").click()
+        assert second.locator(".clip:visible").count() == 24
     elif mode == "mixed":
         decoded(page, 22)
         page.evaluate("fixture.remember(); fixture.pending=false; fixture.tick('previews')")
@@ -159,8 +191,8 @@ def check(page, mode):
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
-        for scenario in ("ready", "mixed", "split", "scroll", "dates", "player"):
-            viewport = (1360, 850) if scenario == "scroll" else (1600, 2200)
+        for scenario in ("ready", "mixed", "split", "scroll", "dates", "collapse", "player"):
+            viewport = {"scroll": (1360, 850), "dates": (360, 800)}.get(scenario, (1600, 2200))
             tab = browser.new_page(viewport=dict(zip(("width", "height"), viewport)), service_workers="block", timezone_id="America/New_York")
             errors = []
             tab.on("pageerror", lambda error: errors.append(str(error)))

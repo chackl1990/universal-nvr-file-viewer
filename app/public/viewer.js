@@ -71,6 +71,7 @@ const gallery = $('#gallery'), more = $('#more'), loadMore = $('#loadMore');
 let appliedFilters, loading = false, pageRequest;
 const dayOptions = {weekday:'long',day:'numeric',month:'long',year:'numeric'};
 const calendar = new Intl.DateTimeFormat('en-GB',{...dayOptions,timeZone:'UTC'});
+const collapsedDays = new Set();
 let dayFormat, timeFormat, dateTimer, today, yesterday;
 const near = new Set(), queued = new Set();
 let batch, batchTimer;
@@ -207,11 +208,33 @@ function updateDates() {
     today = label;
     yesterday = calendar.format(day - 86400000);
     for (const section of gallery.querySelectorAll('.recording-day')) {
-      section.querySelector('h2').textContent = dayTitle(section.dataset.day);
+      section.querySelector('.day-toggle span').textContent = dayTitle(section.dataset.day);
     }
   }
   clearTimeout(dateTimer);
   dateTimer = setTimeout(updateDates,60000 - now % 60000);
+}
+
+function recordingDay(label, index) {
+  const day = document.createElement('section');
+  day.className = 'recording-day';
+  day.dataset.day = label;
+  const id = 'day-clips-' + index;
+  day.innerHTML = '<h2><button type="button" class="day-toggle" aria-controls="' + id + '">' +
+    svg('right') + '<span>' + esc(dayTitle(label)) + '</span></button></h2><div class="day-clips" id="' + id + '"></div>';
+  const toggle = day.querySelector('.day-toggle');
+  const clips = day.querySelector('.day-clips');
+  function update() {
+    clips.hidden = collapsedDays.has(label);
+    toggle.setAttribute('aria-expanded', String(!clips.hidden));
+  }
+  toggle.onclick = () => {
+    if (clips.hidden) collapsedDays.delete(label);
+    else collapsedDays.add(label);
+    update();
+  };
+  update();
+  return day;
 }
 
 function appendClips(start, prior) {
@@ -220,10 +243,7 @@ function appendClips(start, prior) {
     const f = state.items[i];
     const label = f.timestamp == null ? 'Unknown date' : calendar.format(calendarDay(f.timestamp * 1000));
     if (day?.dataset.day !== label) {
-      day = document.createElement('section');
-      day.className = 'recording-day';
-      day.dataset.day = label;
-      day.innerHTML = '<h2>' + esc(dayTitle(label)) + '</h2><div class="day-clips"></div>';
+      day = recordingDay(label, i);
       gallery.append(day);
     }
     const node = prior?.get(f.id) || document.createElement('button');
@@ -305,8 +325,11 @@ async function fetchPreviews() {
   batch = new AbortController();
   try {
     while (queued.size && browsing()) {
-      const nodes = [...queued].slice(0,24);
-      nodes.forEach(node => queued.delete(node));
+      const pending = [...queued].slice(0,24);
+      pending.forEach(node => queued.delete(node));
+      // A day may have closed while its previews were waiting for a batch.
+      const nodes = pending.filter(node => !node.closest('[hidden]'));
+      if (!nodes.length) continue;
       const params = Object.fromEntries(nodes.map(n => [n.dataset.recording,n.dataset.camera]));
       try {
         const {images,more} = await channel('previews',params,batch.signal);

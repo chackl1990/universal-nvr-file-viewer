@@ -261,7 +261,9 @@ For example, a viewer in `Europe/Vienna` sees `20261005/063606.mp4` at 06:36:06 
 
 ## Previews and playback
 
-**Recordings** lists videos from all selected cameras, newest first. Each heading uses your account’s calendar date. Today and yesterday have the suffixes **(Today)** and **(Yesterday)**. The viewer appends up to 24 recordings as you approach the bottom. You can also use **Load more**. A day that spans multiple batches keeps a single heading. Files without a recognized date appear last. [Live updates](docs/live.md) request only missing previews close to the visible area.
+**Recordings** lists videos from all selected cameras, newest first. Each heading uses your account’s calendar date. Today and yesterday have the suffixes **(Today)** and **(Yesterday)**. Select a heading to collapse or expand that day. Collapsed days stay closed as more recordings load and during live updates. Reloading the browser tab expands all days.
+
+The viewer appends up to 24 recordings as you approach the bottom. You can also use **Load more**. A day that spans multiple batches keeps a single heading. Files without a recognized date appear last. [Live updates](docs/live.md) request only missing previews close to the visible area in expanded groups.
 
 Under **Cameras → Edit → Playback**, choose the default for each camera.
 
@@ -346,7 +348,7 @@ docker build -f dockerbuild/Dockerfile --target test -t nvrviewer:test .
 docker run --rm --tmpfs /tmp nvrviewer:test
 ```
 
-With Python Playwright and Chromium installed, run `python3 app/test/recordings_browser.py` for offline browser tests of infinite scroll, date labels and preview request counts. The browser tests simulate transport responses.
+With Python Playwright and Chromium installed, run `python3 app/test/recordings_browser.py` for offline browser tests of infinite scroll, collapsible days, date labels and preview request counts. The browser tests simulate transport responses.
 
 The test image uses Minitest and synthetic FFmpeg recordings to check access control, recovery, file and network boundaries, WebSockets, timestamps and previews. See [Testing with network shares](docs/storage.md#testing-with-network-shares) for integration tests. This is a development build. The [App-Base review](docs/app-base.md) lists outstanding checks before production use.
 
