@@ -19,7 +19,7 @@ module NVR
     def initialize(store)
       @version = @generated = 0
       @store = store
-      @cache = File.join(store.data, 'cams')
+      @cache = ENV.fetch('NVR_CAM_ROOT') { File.join(store.data, 'cams') }
       FileUtils.mkdir_p(@cache, mode: 0o700)
       raise 'Unsafe cache directory.' if File.symlink?(@cache)
       @indexes = {}

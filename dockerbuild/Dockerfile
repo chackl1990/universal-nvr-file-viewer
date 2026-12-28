@@ -15,10 +15,10 @@ FROM base AS build
 RUN --mount=type=secret,id=ca,mode=0444 \
     if [ -f /run/secrets/ca ]; then echo 'Acquire::https::CaInfo "/run/secrets/ca";' > /etc/apt/apt.conf.d/99ca; fi && \
     apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libnfs-dev libsmbclient-dev ruby-minitest
-COPY lib/storage/reader.c lib/storage/
+COPY app/lib/storage/reader.c lib/storage/
 RUN cc -std=c11 -O2 -Wall -I/usr/include/samba-4.0 -o lib/storage/reader lib/storage/reader.c -lsmbclient -lnfs
 
-RUN --mount=type=bind,source=lib/landlock.c,target=/src/landlock.c \
+RUN --mount=type=bind,source=app/lib/landlock.c,target=/src/landlock.c \
     cc -std=c11 -O2 -Wall -Wextra -o /landlock /src/landlock.c
 
 FROM caddy:2-alpine AS caddy
@@ -32,21 +32,22 @@ RUN --mount=type=secret,id=ca,mode=0444 \
 COPY --from=build /app/lib/storage/reader lib/storage/reader
 COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
 RUN groupadd -g 10001 viewer && useradd --no-create-home -u 10001 -g viewer -d /tmp viewer && \
-    install -d -o viewer -g viewer -m 700 /data /config /keys /backups /tls
+    install -d -o viewer -g viewer -m 700 /data /data/state /data/cams /config /keys /backups /tls
 ENV HOME=/tmp PATH="/app/bin:${PATH}"
 
 FROM scratch AS source
-COPY lib /lib
-COPY public /public
+COPY app/lib /lib
+COPY app/public /public
 # ZIP extractors and non-Unix filesystems may discard executable bits.
-COPY --chmod=0755 bin /bin
+COPY --chmod=0755 app/bin /bin
+COPY dockerbuild/prepare-data.rb /bin/prepare-data
 COPY --from=build /landlock /bin/landlock
-COPY LICENSE docs/TweetNaCl.LICENSE Caddyfile /
+COPY LICENSE docs/TweetNaCl.LICENSE dockerbuild/Caddyfile /
 
 FROM runtime AS test
 ENV NVR_LANDLOCK=auto
 COPY --from=source / /app
-COPY test test
+COPY app/test test
 CMD ["ruby","-Ilib:test","-e","Dir['test/*_test.rb'].sort.each { |f| require_relative f }"]
 
 FROM runtime

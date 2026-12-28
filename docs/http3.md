@@ -16,7 +16,7 @@ NVR_ORIGIN=https://camera.home.arpa:3000
 
 The DNS name must resolve to the server or its reverse proxy. Use one HTTPS origin without a path. The browser port must agree with `NVR_PORT`. Port 3100 is reserved for Ruby on container loopback. Only Caddy faces the LAN. For local testing, set `NVR_BIND=127.0.0.1` and use `https://127.0.0.1:3000`. Remove any stale `NVR_ORIGIN` first.
 
-Follow the [quick start](../README.md#quick-start-on-the-lan) for a new installation. For an existing installation, rebuild with `docker compose up -d --build app` after reviewing your address and Landlock settings. Caddy creates a local certificate authority and issues and renews the server certificate. The private key stays in the `tls` volume.
+Run `bash install.sh` for a new installation or `bash upgrade.sh` from an updated checkout for an existing installation. Both commands run from the directory containing [compose.yaml](../compose.yaml). Review the [installation instructions](../README.md) and [Landlock requirements](landlock.md) first. Caddy stores its local certificate authority and server certificates in `./data/tls` on the host, mounted at `/tls` in the container.
 
 ## Trust the local CA
 
@@ -27,7 +27,7 @@ Follow the [quick start](../README.md#quick-start-on-the-lan) for a new installa
    openssl x509 -in "$HOME/nvr-root.crt" -noout -fingerprint -sha256
    ```
 
-2. Transfer the certificate through a trusted channel, compare its fingerprint with the Docker host, and import it into the browser or operating system trust store of each intended client. This CA can issue certificates for other names too. Protect the volume and restrict access to the Docker daemon. Remove obsolete roots from clients when you rotate the CA.
+2. Transfer the certificate through a trusted channel, compare its fingerprint with the Docker host, and import it into the browser or operating system trust store of each intended client. This CA can issue certificates for other names too. Protect `./data/tls` and restrict access to the Docker daemon. Remove obsolete roots from clients when you rotate the CA.
 3. Verify that the browser accepts the certificate without warnings. Open `/setup` from the LAN to [create the administrator](auth.md#first-time-setup). After setup use `/` to sign in.
 
 ## Trusted reverse proxies
@@ -47,7 +47,7 @@ NVR_TRUSTED_PROXIES=10.0.1.5,10.0.2.0/28,192.168.40.8/30,fd42:20::/64
 
 When a PC connects directly to `https://10.0.0.10:3000`, its browser sends no forwarded client address. If the PC or a network containing it appears in the trusted proxy list, the server rejects the request before displaying either page. The bundled Caddy proxy needs no entry in this list.
 
-For direct access, set `NVR_TRUSTED_PROXIES=` in `.env` and remove any legacy `NVR_TRUSTED_PROXY` setting. Check for shell or deployment overrides. From the Compose project directory, recreate the app with its existing volumes and check the effective setting.
+For direct access, set `NVR_TRUSTED_PROXIES=` in `.env` and remove any legacy `NVR_TRUSTED_PROXY` setting. Check for shell or deployment overrides. On an installation already using `./data`, recreate the app from the project root and check the effective setting. If the previous version used Docker volumes, complete the migration first.
 
 ```sh
 docker compose up -d --force-recreate --wait app
@@ -72,6 +72,6 @@ Expect HTTP 200 on all three protocols. The TCP responses should advertise `h3="
 
 ## Migrating from the two-container deployment
 
-Before updating, stop the old deployment using its existing Compose files. Preserve all volumes and keep the same Compose project name. The new `compose.yaml` replaces the optional HTTP/3 override. Remove obsolete port and proxy settings, including the previous Caddy container's trusted IP. The app reuses the data, configuration and key volumes. **Do not run initialization again.**
+Stop the older two-container deployment using its original Compose files before replacing them. Retain the old volumes, `.env` and any existing `./data`. Update the source in place and review your port and proxy settings. The current [Caddyfile](../dockerbuild/Caddyfile) belongs to the single application image. Remove the old HTTP/3 override from your deployment command and clear any trusted proxy entry that referred to the old Caddy container.
 
-The new `tls` volume creates a fresh local CA. The old `caddy_data` volume is left untouched. Distribute and verify the new root as described above, then remove the obsolete trust entry on the clients. The original NAS shares remain read-only.
+Run `bash upgrade.sh`. With an empty host data directory, the upgrader copies the previous `nvrviewer_*` application volumes through read-only mounts and leaves the originals in place. It preserves the CA from `nvrviewer_tls` when available. The separate `caddy_data` volume from the older two-container deployment is outside this migration. If no TLS identity was migrated, Caddy creates a new local CA in `./data/tls`. Verify the fingerprint, replace obsolete client trust entries and check sign-in with an existing account. **Never initialize an existing installation again.**

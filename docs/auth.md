@@ -2,7 +2,7 @@
 
 ## First-time setup
 
-1. Follow the [README](../README.md) to initialize the installation and start the service. Check that you are connecting to the right server. Use [HTTPS with a trusted certificate](http3.md) from the private network.
+1. For a new installation, run `bash install.sh` from the directory containing [compose.yaml](../compose.yaml). The [installer](../install.sh) prepares the data directories, initializes the application and waits for the service to become healthy. Check that you are connecting to the right server. Use [HTTPS with a trusted certificate](http3.md) from the private network.
 2. Open `/setup` after the last container restart. In a private terminal on the Docker host, run the following command from the project directory.
 
    ```sh
@@ -14,7 +14,7 @@
 
 The service issues tokens on demand through a local Unix socket in its private runtime directory. It closes the socket after creating the first account. That account has administrator privileges. Administrators cannot delete, disable or demote their own accounts.
 
-If an older image reports `Permission denied` or `executable file not found` for `appctl`, use the Ruby command above. It works even when the script lost its executable bit during extraction. Rebuilding the updated image restores the executable bits. Do not initialize the installation again.
+If an older image reports `Permission denied` or `executable file not found` for `appctl`, use the Ruby command above. It works even when the script lost its executable bit during extraction. For an existing installation, run `bash upgrade.sh` from the updated project directory to rebuild the image with the correct executable bits. Keep the existing installation and its data.
 
 Both the setup page and the encrypted setup action require a private or loopback source address. See [trusted reverse proxies](http3.md#trusted-reverse-proxies) before placing another proxy in front of Caddy.
 
@@ -48,16 +48,16 @@ Behind a reverse proxy, verify which address the service sees before creating ru
 
 ## Local recovery
 
-If no other administrator can remove the block or reset the account, restrict external access to the installation. Run `docker compose stop app` from the directory containing the Compose file. The one-off maintenance command runs without network access and requires exclusive access to the data and a writable backup directory at `/backups`.
+If no other administrator can remove the block or reset the account, restrict external access to the installation. Run `docker compose stop app` from the project root. The [maintenance override](../dockerbuild/compose.maintenance.yaml) disables networking and mounts `./data/backups` at `/backups`. It needs exclusive access to the existing state, configuration and keys.
 
 | Task | Command |
 | --- | --- |
-| Show the installation ID and IP rules | `docker compose -f compose.yaml -f compose.maintenance.yaml run --rm app appctl rules` |
-| Remove a specific block | `docker compose -f compose.yaml -f compose.maintenance.yaml run --rm app appctl unblock ID` |
-| Reset the password of an existing, active administrator | `docker compose -f compose.yaml -f compose.maintenance.yaml run --rm app appctl reset-password NAME` |
+| Show the installation ID and IP rules | `docker compose -f compose.yaml -f dockerbuild/compose.maintenance.yaml run --rm --no-deps app ruby bin/appctl rules` |
+| Remove a specific block | `docker compose -f compose.yaml -f dockerbuild/compose.maintenance.yaml run --rm --no-deps app ruby bin/appctl unblock ID` |
+| Reset the password of an existing, active administrator | `docker compose -f compose.yaml -f dockerbuild/compose.maintenance.yaml run --rm --no-deps app ruby bin/appctl reset-password NAME` |
 
 Add `--reset-totp` to the password reset command only if both the second factor and the recovery codes are unavailable. Set up a new second factor immediately after signing in.
 
 Verify the installation ID and the selected rule or account. To confirm a change, type `YES` in an interactive terminal. Before applying the change, the tool creates an encrypted backup, decrypts it and compares the contents with the original. The terminal hides password input.
 
-Restart the service with `docker compose up -d app`. Keep network access restricted while you test sign-in and the affected permissions. Record the recovery steps before restoring normal access.
+Restart the service with `docker compose up -d --wait app`. Keep network access restricted while you test sign-in and the affected permissions. Record the recovery steps before restoring normal access.

@@ -11,6 +11,8 @@ class ViewerTest < Minitest::Test
     @tmp = Dir.mktmpdir
     @options = { data: @tmp, config: @tmp, keys: @tmp }
     @store = NVR::Store.new(**@options, create: true)
+    @old_cache = ENV['NVR_CAM_ROOT']
+    ENV['NVR_CAM_ROOT'] = File.join(@tmp, 'separate', 'cams')
     @library = NVR::Library.new(@store)
     @camera = { 'name' => 'Café South Entrance', 'protocol' => 'local', 'folder' => 'camera',
                 'timezone' => 'Europe/Vienna', 'format' => '%Y%m%d/%H%M%S', 'extensions' => 'mp4,mkv' }
@@ -20,6 +22,7 @@ class ViewerTest < Minitest::Test
 
   def teardown
     ENV['NVR_LOCAL_ROOT'] = @root
+    ENV['NVR_CAM_ROOT'] = @old_cache
     @library.stop
     @store.close
     FileUtils.remove_entry(@tmp)
@@ -109,7 +112,7 @@ class ViewerTest < Minitest::Test
     _, file = @library.lookup(user, id, clip)
     jpg = @library.preview(file)
     assert_equal "\xff\xd8".b, jpg[0, 2]
-    cache = File.join(@tmp, 'cams', camera['name'], 'previews', clip + '.jpg')
+    cache = File.join(@tmp, 'separate', 'cams', camera['name'], 'previews', clip + '.jpg')
     assert_equal jpg, File.binread(cache)
     assert_equal 0o600, File.stat(cache).mode & 0o777
     File.binwrite(cache, 'corrupt')

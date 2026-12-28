@@ -1,0 +1,9 @@
+*
+!app
+!app/**
+app/lib/storage/reader
+app/bin/landlock
+!LICENSE
+!docs/TweetNaCl.LICENSE
+!dockerbuild/Caddyfile
+!dockerbuild/prepare-data.rb

@@ -21,4 +21,4 @@ If the connection drops, review your entries before closing the dialog, then reo
 
 The service accepts up to 24 signed-in and eight anonymous WebSocket connections, with a limit of eight tabs per session. The remaining web server slots are available for regular requests and media transfers. At the connection limit, you can still read data. Editing an existing configuration requires an available connection. Edit locks depend on a single writer process per installation.
 
-`test/live_test.rb` exercises the upgrade on a running WEBrick server, ping and pong, binary messages, releasing locks while the connection stays open, lock expiry, competing tabs and stale confirmations.
+`app/test/live_test.rb` exercises the upgrade on a running WEBrick server, ping and pong, binary messages, releasing locks while the connection stays open, lock expiry, competing tabs and stale confirmations.

@@ -30,7 +30,7 @@ Select **Test connection and timestamp** before saving. The test reads one byte 
 
 ## Operation and limits
 
-For each remote directory scan or requested byte range, Ruby starts a short-lived reader. A private pipe carries the configuration and credentials for that operation. The reader opens files read-only and returns chunks of up to 128 KiB. File server URLs stay on the backend. The Docker build compiles the native reader from `lib/storage/reader.c`.
+For each remote directory scan or requested byte range, Ruby starts a short-lived reader. A private pipe carries the configuration and credentials for that operation. The reader opens files read-only and returns chunks of up to 128 KiB. File server URLs stay on the backend. The Docker build compiles the native reader from `app/lib/storage/reader.c`.
 
 Connection setup, including DNS resolution, has a five-second timeout. The app scans large archives in the background. Each scan has a 30-minute limit so a stalled file server cannot indefinitely delay the next scheduled scan. The network libraries use a 30-second response timeout. During playback, each block has a 30-second deadline, including transfer to the pipe. An interrupted read reports an error even if the reader has already returned part of a listing or recording.
 
@@ -38,7 +38,7 @@ Paths must use UTF-8. Limits are 32 subdirectory levels, 255 bytes per name and 
 
 ## Testing with network shares
 
-In the test image, `ruby -Ilib test/storage_test.rb` checks local paths, links, byte ranges, invalid settings and unreachable shares. Set `NVR_STORAGE_TEST_FILE` to enable the additional network integration test.
+From `/app` in the [test image](landlock.md#verification-and-limits), `ruby -Ilib test/storage_test.rb` checks local paths, links, byte ranges, invalid settings and unreachable shares. Set `NVR_STORAGE_TEST_FILE` to enable the additional network integration test.
 
 Create a separate folder named `Courtyard #4` on each isolated test share. Add exactly the two files below. The test uses their names to exercise path handling. Each file contains ten bytes of text with no trailing newline. The test does not run FFmpeg.
 
@@ -57,4 +57,4 @@ Keep the camera settings in a protected JSON file outside the repository. Add cr
 ]
 ```
 
-Make the JSON file available at `/run/fixtures/cameras.json` in the test container. Run `NVR_STORAGE_TEST_FILE=/run/fixtures/cameras.json ruby -Ilib test/storage_test.rb`. The test checks the file listing, a complete transfer, two byte ranges and the error for a range that extends past the end of a file. Read-only access to the test shares is sufficient.
+Attach the test container to the isolated fixture network and mount the JSON file read-only at `/run/fixtures/cameras.json`. Run `NVR_STORAGE_TEST_FILE=/run/fixtures/cameras.json ruby -Ilib test/storage_test.rb`. The test checks the file listing, a complete transfer, two byte ranges and the error for a range that extends past the end of a file. Read-only access to the test shares is sufficient.

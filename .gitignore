@@ -1,9 +1,9 @@
-/lib/storage/reader
+/app/lib/storage/reader
 /data/
 /config/
 /backups/
 /keys/
 .env
 *.log
-/bin/landlock
+/app/bin/landlock
 /tls/

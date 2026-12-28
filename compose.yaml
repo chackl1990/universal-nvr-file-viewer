@@ -2,7 +2,9 @@ name: nvrviewer
 services:
   app:
     image: nvrviewer:local
-    build: .
+    build:
+      context: .
+      dockerfile: dockerbuild/Dockerfile
     user: "10001:10001"
     read_only: true
     cap_drop: [ALL]
@@ -16,6 +18,8 @@ services:
       - "${NVR_BIND:-10.0.0.10}:${NVR_PORT:-3000}:${NVR_PORT:-3000}/tcp"
       - "${NVR_BIND:-10.0.0.10}:${NVR_PORT:-3000}:${NVR_PORT:-3000}/udp"
     environment:
+      NVR_DATA: /data/state
+      NVR_CAM_ROOT: /data/cams
       NVR_ORIGIN: "${NVR_ORIGIN:-https://${NVR_BIND:-10.0.0.10}:${NVR_PORT:-3000}}"
       NVR_PORT: "${NVR_PORT:-3000}"
       NVR_TRUSTED_PROXIES: "${NVR_TRUSTED_PROXIES-${NVR_TRUSTED_PROXY:-}}"
@@ -25,10 +29,27 @@ services:
       NVR_DAILY_WRITE_MIB: "${NVR_DAILY_WRITE_MIB:-1024}"
       NVR_THUMBNAIL_TIMEOUT: "${NVR_THUMBNAIL_TIMEOUT:-300}"
     volumes:
-      - data:/data
-      - config:/config
-      - keys:/keys:ro
-      - tls:/tls
+      - type: bind
+        source: ./data/state
+        target: /data/state
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./data/cams
+        target: /data/cams
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./data/config
+        target: /config
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./data/keys
+        target: /keys
+        bind: {create_host_path: false}
+        read_only: true
+      - type: bind
+        source: ./data/tls
+        target: /tls
+        bind: {create_host_path: false}
     healthcheck:
       test: ["CMD", "ruby", "bin/healthcheck"]
       interval: 30s
@@ -36,8 +57,3 @@ services:
       start_interval: 3s
       timeout: 5s
       retries: 3
-volumes:
-  data:
-  config:
-  keys:
-  tls:

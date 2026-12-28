@@ -6,7 +6,7 @@ This review covers all 91 Markdown notes in the supplied collection. The start p
 - [05 Authentication and 06 Privacy and data protection](security-review.md)
 - Chapters 03, 04, and 07 appear below.
 
-**This build is intended for testing.** Production deployment requires testing on the target NAS and client devices, an independent security review, backup and recovery exercises, agreed privacy procedures, and a verified release package. Pay particular attention to network boundaries around the file shares and access to the unencrypted JPEG thumbnails in the private data volume.
+**This build is intended for testing.** Production deployment requires testing on the target NAS and client devices, an independent security review, backup and recovery exercises, agreed privacy procedures, and a verified release package. Pay particular attention to network boundaries around the file shares and access to the unencrypted JPEG thumbnails in `./data/cams` on the Docker host.
 
 ## 03 Operations
 
@@ -20,10 +20,10 @@ This review covers all 91 Markdown notes in the supplied collection. The start p
 | Safe code loading | The service has no script console, code upload, or dynamic code loader. Deploy updates through the container image. |
 | Data viewer and editor | The **System** page offers a searchable, read-only view of permitted camera and account metadata. Passwords, verifiers, TOTP secrets, and session credentials remain hidden. Editing opens the appropriate form. There is no SQL editor or unrestricted filesystem access. |
 | Docker and platforms | Linux Compose runs the service under a restricted UID with Linux capabilities dropped, a read-only container filesystem, and tmpfs. The runtime has been tested on x86-64. ARM, Synology Container Manager, and other platforms still need validation. |
-| Docker directories and backup protection | The image contains the code under `/app`. The deployment uses named volumes for `/data`, `/config`, `/keys`, `/tls`, and `/backups`, a departure from the four host bind mounts in the guidelines. The web service mounts `/keys` read-only. Only the offline maintenance override mounts the backup volume. |
+| Docker directories and backup protection | The image includes code from `app/` under `/app`. [Compose](../compose.yaml) mounts individual directories from `./data` at `/data/state`, `/data/cams`, `/config`, `/keys` and `/tls`. The web service mounts `/keys` read-only. Only [offline maintenance](../dockerbuild/compose.maintenance.yaml) mounts `./data/backups` at `/backups`. |
 | External connections | Short-lived processes read directly from the file server with connection and read timeouts. The connection test reads one byte from a sample file, checks the filename pattern, and shows the recording time in the account's time zone. See [storage access](storage.md). |
 | IP blocklists | The viewer supports local IP and CIDR rules and automatic sign-in blocks. It does not download external blocklists. A block can affect multiple devices behind NAT. |
-| Platform-specific installation packages | The Dockerfile provides test and runtime targets. The default Compose service includes Caddy and HTTPS. An offline override runs maintenance commands from the same image. The ZIP archive contains source code for a local build. No signed binary package is available. |
+| Platform-specific installation packages | The [Dockerfile](../dockerbuild/Dockerfile) uses the project root as the build context and provides test and runtime targets. The default Compose service includes Caddy and HTTPS. An offline override runs maintenance commands from the same image. The ZIP archive contains source code for a local build. No signed binary package is available. |
 | Logging and forwarding | A bounded, encrypted audit log records account, camera, and access events. Sanitized errors go to stderr. Comprehensive HTTP access logs with correlation IDs, external tamper protection, and log forwarding are unavailable. |
 | Local emergency access | The local maintenance tool requires exclusive access and confirmation and creates a backup. Unauthenticated users cannot reset an account over HTTP. See the [recovery guide](auth.md). |
 | VictoriaMetrics history | The System page shows current process metrics. It does not retain historical time series. |
@@ -50,7 +50,7 @@ This review covers all 91 Markdown notes in the supplied collection. The start p
 
 The viewer applies the relevant examples for record creation and uploads, permissions and pagination, write buffering, edit locks, and change detection. It does not support uploads. A single writer persists security-sensitive changes immediately. The queue and file index stay in memory.
 
-`test/viewer_test.rb` covers timestamps, camera name uniqueness, permissions, thumbnails, backups, and message binding. The authentication, WebSocket, storage, and thumbnail tests cover the other modules. The collection's template code and test status reports describe the reference implementations only.
+`app/test/viewer_test.rb` covers timestamps, camera name uniqueness, permissions, thumbnails, backups, and message binding. The authentication, WebSocket, storage, and thumbnail tests cover the other modules. The collection's template code and test status reports describe the reference implementations only.
 
 ## 07 User interface
 
@@ -70,9 +70,12 @@ The viewer applies the relevant examples for record creation and uploads, permis
 
 ## Single-container checks
 
-- The default Compose configuration defines one service with TCP and UDP port 3000 on `10.0.0.10`. The offline maintenance override removes both ports and the TLS volume, grants write access to the key volume and disables networking.
-- The Docker test image on a host without Landlock reported 47 tests, 408 assertions, no failures or errors and two skipped kernel enforcement tests. The default launcher refused to start without Landlock. Local functional tests used the explicit `auto` setting with synthetic data.
+The results below describe the tested builds. Recheck bind mounts, ownership and recovery on the deployment host after moving from Docker volumes to `./data`.
+
+- The default Compose configuration defines one service with TCP and UDP port 3000 on `10.0.0.10`. The offline maintenance override removes both ports and the TLS and thumbnail mounts, grants write access to the key directory, mounts the backup directory and disables networking.
+- The Docker test image on a host without Landlock reported 51 tests, 441 assertions, no failures or errors and two skipped kernel enforcement tests. The default launcher refused to start without Landlock. Local functional tests used the explicit `auto` setting with synthetic data.
 - In an isolated Debian 6.12.117 Linux guest with Landlock ABI 6 and UID 10001, all five profile tests passed with 65 assertions, including both tests skipped on the Docker host. The tests checked the nested reader and FFmpeg profiles, restricted file access, executable restrictions and denial of media TCP connections and listeners. Ruby and Caddy also passed the HTTPS health check with Landlock required.
+- A fresh installation started with six private host directories. An attempted second installation stopped without replacing data. Migration from five named Docker volumes preserved the local CA, left all five volumes in place and created a verified backup. The migration tests cover incorrect keys, links, an active store, directory ownership and contents.
 - A Docker build from sources with execute bits removed restored the command-line scripts to mode `0755`. Invoking the setup tool through Ruby also worked on a script without execute permission. Chromium completed first setup, user creation, a password change and sign-in using ten-character passwords. Offline password recovery rejected nine characters and accepted ten.
 - Client IP tests covered multiple IPv4 and IPv6 proxy networks, spoofed headers, malformed chains and both setup requests. A valid setup token rejected from a public address remained usable from a private address.
 - With the target IP routed to an isolated local test container, `https://10.0.0.10:3000/setup` returned HTTP 200 over HTTP/3, HTTP/2 and HTTP/1.1 with the generated CA verified. The HTTP URL returned 308 to the HTTPS URL. Chromium exercised setup, sign-in, a synthetic local camera, local and UTC timestamps, a 640 × 360 JPEG, playback, conversion, administration and sign-out. Repeat network and certificate checks on the actual LAN.

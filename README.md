@@ -1,6 +1,6 @@
 # Universal NVR File Viewer
 
-Browse and play recordings that network cameras save to a file server. This Ruby application reads SMB 2/3 and NFS 3 or 4.0 shares directly from Docker. **Access is read-only.** The native file reader needs no write permissions on the NAS, host mounts or privileged containers. Original recordings stay on the file server.
+Browse and play recordings that network cameras save to a file server. This Ruby application reads SMB 2/3 and NFS 3 or 4.0 shares directly from Docker. **Access is read-only.** The native file reader needs no write permissions on the NAS, camera share mounts or privileged containers. Original recordings stay on the file server.
 
 Search the archive by filename and filter by camera, date or file type. Play recordings in sequence, seek within supported files and optionally let viewers download originals. FFmpeg converts MKV files and other recordings in compatibility mode to H.264/AAC. A fresh installation has no users, sample cameras or default password.
 
@@ -12,17 +12,21 @@ One container includes Ruby, Caddy, FFmpeg and the read-only storage reader. The
 
 ### 1. Check the Docker host
 
-Use a Linux host with a stable private IP address, Docker Engine and Docker Compose **v2.24.4 or newer**. Install [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/) for your distribution if necessary. You also need OpenSSL to check the certificate and a browser with JavaScript and service workers enabled.
+Use a Linux host with a stable private IP address, Docker Engine and Docker Compose **v2.24.4 or newer**. Install [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/) for your distribution if necessary. The host scripts require Bash and `flock` from `util-linux`. Use OpenSSL to verify the certificate. The browser needs JavaScript and service workers enabled.
 
 Run these commands on the Docker host using an account authorized to manage Docker.
 
 ```sh
 docker version
 docker compose version
+bash --version
+flock --version
 ip -brief address
 ```
 
-Check that Docker reports a running server. Identify the LAN address that other devices can reach. The host needs Internet access for the image build and network access to the NAS for playback. Prepare a dedicated read-only NAS account or export restricted to the camera folders.
+Check that Docker reports a running server. Use the same Docker daemon and context throughout installation and upgrades. If your host requires administrator privileges to access Docker, use `sudo bash install.sh` for installation, `sudo bash upgrade.sh` for upgrades and `sudo docker compose` for Compose commands. For rootless Docker, run everything as the owner of the Docker daemon.
+
+Identify the LAN address that other devices can reach. The host needs Internet access for the image build and network access to the NAS for playback. Prepare a dedicated read-only NAS account or export restricted to the camera folders.
 
 ### 2. Get the project
 
@@ -40,11 +44,23 @@ unzip universal-nvr-file-viewer-main.zip
 cd universal-nvr-file-viewer-main
 ```
 
-For a release ZIP, use the actual filename and extracted directory. Run the remaining host commands from the directory containing `Dockerfile`, `compose.yaml`, `compose.maintenance.yaml` and [`.env.example`](.env.example).
+For a release ZIP, use the actual filename and extracted directory. Choose a permanent location on a local Linux filesystem that supports Unix ownership, permissions and file locks. Keep the checkout on the Docker host. Use a regular `.env` file and a real `data` directory because the scripts reject symlinks for both. The installer will store private application data next to the Compose file.
+
+Run the remaining host commands from the project root. Keep this layout when moving or updating the installation.
+
+| Path | Purpose |
+| --- | --- |
+| [`compose.yaml`](compose.yaml) | Defines the service and builds the image using [`dockerbuild/Dockerfile`](dockerbuild/Dockerfile) |
+| [`install.sh`](install.sh) and [`upgrade.sh`](upgrade.sh) | First installation and upgrades |
+| [`.env.example`](.env.example) and `.env` | Example configuration and your local settings |
+| `app/bin`, `app/lib`, `app/public`, `app/test` | Application commands, Ruby and native code, browser assets and tests |
+| `dockerbuild/` | Image build files, host data preparation and [offline maintenance](dockerbuild/compose.maintenance.yaml) |
+| `docs/` | Administration and deployment guides |
+| `data/` | Private host directories created automatically by the scripts |
 
 ### 3. Configure the LAN address
 
-Create `.env` from the example if it does not already exist. Open it in your preferred text editor.
+For the default address, you can skip the copy command. The installer copies `.env.example` to `.env` only if `.env` is absent. To customize your address before installation, create the file now and open it in your preferred text editor.
 
 ```sh
 cp -n .env.example .env
@@ -64,42 +80,45 @@ NVR_LANDLOCK=required
 - **Direct clients.** Leave `NVR_TRUSTED_PROXIES=` empty. The bundled Caddy service requires no entry. Adding your PC or LAN here makes the app expect forwarding headers from ordinary browsers.
 - **Optional external proxy.** List only dedicated proxy addresses or CIDRs, for example `NVR_TRUSTED_PROXIES=10.0.1.5,10.0.2.0/28`. Check [trusted proxy requirements](docs/http3.md#trusted-reverse-proxies) before enabling this.
 
-### 4. Validate the configuration, build and check Landlock
+### 4. Install and start the viewer
+
+**Use the installer only for a fresh installation.** If the host already has an installation or legacy Docker volumes, use the [upgrade procedure](#upgrade-an-existing-installation) instead. Leave `./data` absent or empty. The installer creates its private subdirectories automatically.
+
+Check both Compose files, then run the installer. Invoking Bash explicitly works even if ZIP extraction removed the executable bit.
 
 ```sh
 docker compose config --quiet
-docker compose -f compose.yaml -f compose.maintenance.yaml config --quiet
-docker compose build app
-docker compose run --rm --no-deps app /app/bin/landlock --abi
+docker compose -f compose.yaml -f dockerbuild/compose.maintenance.yaml config --quiet
+bash install.sh
 ```
 
-The first two commands should finish without errors. The last command prints the Landlock ABI available inside the container.
+If the build needs a local certificate authority, supply the absolute path to a trusted PEM CA bundle with `NVR_BUILD_CA=/path/to/ca-bundle.pem bash install.sh`. The same option applies to `upgrade.sh`. This bundle is for build-time HTTPS connections. Caddy creates a separate CA for the viewer when the service starts.
+
+The script builds the image and checks the configured origin, trusted proxy list and Landlock web profile. It prepares [the host data directories](#private-data-on-the-host) and initializes the installation in a temporary container with networking disabled. Initialization creates the installation marker, encryption key and initial state. The script waits up to 180 seconds for the normal service to become healthy and prints the command for requesting the setup token. Wait until step 7 to request the token itself.
+
+### 5. Verify the service and Landlock
+
+```sh
+docker compose ps
+docker compose exec -T app ruby /app/bin/healthcheck
+docker compose exec -T app /app/bin/landlock --abi
+```
+
+The service should report `healthy`. The health check verifies the Ruby backend and makes a certificate-verified HTTPS request through Caddy. It exits silently on success. If startup fails, inspect `docker compose logs --tail=100 app` and [troubleshoot the installation](#troubleshooting).
+
+The last command reports the Landlock ABI available inside the container. If the installer stopped after building the image, you can check the ABI without mounting application data.
+
+```sh
+docker run --rm --network none nvrviewer:local /app/bin/landlock --abi
+```
 
 | Result | Next step |
 | --- | --- |
-| 3 or higher | Keep `NVR_LANDLOCK=required`. Continue to startup to verify that the kernel accepts the profiles. |
+| 3 or higher | Keep `NVR_LANDLOCK=required`. Confirm that the service starts and shows the active ABI under **System** after sign-in. |
 | 0, 1 or 2 | The default service refuses to start. Choose a host kernel and runtime with ABI 3 or newer. |
 | Error or exit code 125 | Check the host security policy and runtime logs. Resolve the cause before continuing. |
 
-For an isolated compatibility test on an unsupported kernel, you can explicitly set `NVR_LANDLOCK=auto`. **This permits startup without Landlock process isolation on ABI 0–2.** On supported kernels, `auto` still enforces the profiles. A failed rule installation stops startup in either mode. See [host requirements and compatibility mode](docs/landlock.md#check-the-deployment-host).
-
-### 5. Initialize once and start the service
-
-**Run initialization only on a fresh installation with empty volumes.** The maintenance override starts a temporary container without network access. It creates the installation marker, encryption key and initial state.
-
-```sh
-docker compose -f compose.yaml -f compose.maintenance.yaml run --rm app ruby bin/maintenance init
-```
-
-Wait for `Installation initialized.` before starting the regular service. This step creates the encryption key for stored data. You will request a separate, temporary setup token in step 7.
-
-```sh
-docker compose up -d --wait app
-docker compose ps
-docker compose exec -T app ruby /app/bin/healthcheck
-```
-
-The app should report `healthy`. The last command checks the Ruby backend and makes a certificate-verified HTTPS request through Caddy. It exits silently on success. If startup fails, inspect `docker compose logs --tail=100 app` and [troubleshoot the installation](#troubleshooting). Keep the existing volumes intact.
+For an isolated compatibility test on an unsupported kernel, explicitly set `NVR_LANDLOCK=auto` in `.env`. **This permits startup without Landlock process isolation on ABI 0–2.** On supported kernels, `auto` still enforces the profiles. A failed rule installation stops startup in either mode. See [host requirements and compatibility mode](docs/landlock.md#check-the-deployment-host).
 
 ### 6. Verify and trust the local certificate
 
@@ -110,7 +129,7 @@ docker compose exec -T app cat /tls/caddy/pki/authorities/local/root.crt > "$HOM
 openssl x509 -in "$HOME/nvr-root.crt" -noout -fingerprint -sha256
 ```
 
-1. Transfer `nvr-root.crt` over a trusted channel to each device that will use the viewer. Keep the private keys in the protected `tls` volume.
+1. Transfer `nvr-root.crt` over a trusted channel to each device that will use the viewer. Keep the private keys in the protected `./data/tls` directory.
 2. On each device, compare the certificate’s SHA-256 fingerprint with the value shown on the Docker host. Import the verified certificate into the browser or operating system’s trusted root store. Limit trust to the intended devices because this CA can issue certificates for other names.
 3. Open **[the setup page](https://10.0.0.10:3000/setup)** from your private network. Confirm that the address is correct and the browser shows no certificate warnings. See [Trust the local CA](docs/http3.md#trust-the-local-ca) for more detail.
 
@@ -151,23 +170,51 @@ Enter the token in **Setup token**, choose a username and an IANA time zone such
 | Certificate warning | Check the exact hostname or IP, port, device clock and verified CA fingerprint. Resolve warnings before entering credentials. |
 | Token unavailable, invalid or expired | Check `docker compose ps`. Use the running app container and request a fresh token. Only the newest token works. After setup, use `/` to sign in or follow [local recovery](docs/auth.md). |
 | Permission denied when requesting a token | Use the explicit Ruby command in step 7. Check access to the Docker daemon on the host and use the app’s configured user in the container. |
-| Missing state or key | Check the Compose project name and the original `data`, `config` and `keys` volumes. The app stops if they are missing or mismatched. Never reinitialize an existing installation. |
+| Installer or upgrade is already running | Wait for the other process to finish. Both scripts use `flock` to serialize changes. |
+| Installation stopped midway | Inspect the first error. If initialization completed, correct the startup issue and run `bash upgrade.sh` to validate and reuse that installation. If no state was created and the target is still empty, correct the error and retry the installer. Preserve partial data for diagnosis. |
+| Missing state or key | Verify the project directory, Docker context and matching `./data/state`, `./data/config` and `./data/keys`. Restore a consistent snapshot if needed. Never initialize over existing data. |
+| Data preparation fails | Check disk space, ownership and permissions. Keep the six private directories free of symbolic links, hard links and unrelated files. Avoid recursive permission changes. |
 | No recordings or incorrect times | Check NAS permissions, protocol version, folder, extension list, filename pattern and time zone. Repeat **Test connection and timestamp**. |
 
 ## Upgrade an existing installation
 
-1. Record your current version, project name and `.env` settings. Keep the same Docker host, Compose project name and named volumes. For a previous two-container installation, first follow [HTTPS, proxy networks and migration](docs/http3.md#migrating-from-the-two-container-deployment).
-2. Stop the old service with its existing Compose files. Take a [verified backup and a consistent volume snapshot](#backup-and-recovery) with the old version. When following the backup example, skip its final `docker compose start app` command so the service stays stopped during the upgrade. Preserve `data`, `config`, `keys`, `tls` and `backups`. **Never run `docker compose down -v` or the initialization command during an upgrade.**
-3. For Git, review `git status`, preserve local changes and run `git pull --ff-only` on your deployment branch. For a ZIP, extract into a new directory and bring over the existing `.env`. Compare it with the new `.env.example`. Preserve any custom Compose project name or `-p` option.
-4. In the updated project directory, repeat step 4 to validate, build and check Landlock. Start the new image with the existing volumes.
+Run `upgrade.sh` from the **updated project directory**. It preserves existing data and never initializes a new installation.
 
-   ```sh
-   docker compose up -d --wait app
-   docker compose ps
-   docker compose exec -T app ruby /app/bin/healthcheck
-   ```
+### 1. Prepare for the upgrade
 
-5. If the CA changed, verify and trust the new root. Sign in with an existing account and verify camera access, playback, permissions and the active Landlock ABI. If the upgrade fails, keep access restricted while you restore the previous image and matching volume snapshot.
+Record your current release, Docker context and Compose project name. Preserve `.env` and take a consistent snapshot with the existing version before replacing files. For an installation already using `./data`, follow [Backup and recovery](#backup-and-recovery). For a legacy installation, use the backup commands included with that version and snapshot its named volumes with the service stopped. Keep the previous source or release package for recovery. If you previously used two containers, review [HTTPS, proxy networks and migration](docs/http3.md#migrating-from-the-two-container-deployment) first.
+
+Keep the same project name throughout. The default is `nvrviewer`. If you previously used a custom `-p` name, set `COMPOSE_PROJECT_NAME` to that value for the script and subsequent Compose commands. Use the same Docker daemon that owns the existing deployment.
+
+### 2. Update the source files
+
+- **Git installation.** Review `git status`, preserve your local changes and run `git pull --ff-only` on your deployment branch.
+- **ZIP installation.** Extract the release into a temporary directory, check its contents, then update the project files in place. Include hidden build files. Preserve the existing `.env` and the entire `./data` directory. Avoid synchronization options that delete files missing from the archive.
+
+Compare `.env` with the new `.env.example` and review the LAN and Landlock settings. For a first migration from named volumes, leave `./data` absent or completely empty until the upgrade script runs.
+
+### 3. Run the upgrade
+
+```sh
+bash upgrade.sh
+docker compose ps
+docker compose exec -T app ruby /app/bin/healthcheck
+```
+
+The script builds and checks the new image before stopping the old service. It checks the existing installation, creates and verifies an offline backup, then starts the new service and waits up to 180 seconds for it to become healthy. It refuses to stop a container using a different data path from the one selected for this upgrade.
+
+**Migration from named volumes.** If the host data directory is empty, the script can migrate the previous project’s volumes. With the default project name these are `nvrviewer_data`, `nvrviewer_config`, `nvrviewer_keys`, `nvrviewer_tls` and `nvrviewer_backups`. The data, configuration and key volumes are required. The migration mounts the old volumes read-only, copies the files into a temporary directory on the host and verifies the installation before moving files into place. The old volumes remain intact. Allow enough space for the copied files and the backup. Keep the originals until you have verified the new deployment and its backups.
+
+### 4. Verify or recover
+
+If the CA changed, verify and trust the new root. Sign in with an existing account and check the cameras, playback, permissions and active Landlock ABI. Verify that new thumbnails appear under `./data/cams`.
+
+If the upgrade stops, inspect the first error, `docker compose ps --all` and `docker compose logs --tail=100 app`.
+
+- **Build or preflight failure.** The script has not stopped the existing service. Correct the error and retry.
+- **Data preparation or backup failure.** If the script stopped a running container, it attempts to restart that container. Check which installation is active before making changes. Preserve the original volumes and any copied data. Check the project name, available disk space and permissions. Never merge partial data trees or run `install.sh` as a repair step.
+- **New service fails to start.** Keep `./data` intact. Correct the configuration or host issue and retry `bash upgrade.sh`. Automatic restart of the previous container ends before Compose replaces it.
+- **Rollback.** Restrict network access and stop the new service. Restore the previous release with its matching snapshot or retained legacy volumes. Changes made after migration exist only in the new host directories. Never run two writers against the same installation.
 
 For migration from the PHP application, configure camera folders and permissions again in the new interface. PHP sessions, password files and private previews are excluded from migration.
 
@@ -210,29 +257,52 @@ For example, a viewer in `Europe/Vienna` sees `20261005/063606.mp4` at 06:36:06 
 | `NVR_THUMBNAIL_TIMEOUT` | `300` | Seconds per FFmpeg preview run, from 1 to 3600 |
 | `NVR_DAILY_WRITE_MIB` | `1024` | Daily process write volume in MiB that triggers a warning on the System page |
 
-Apply changes with `docker compose up -d`. Increase the Compose tmpfs allocation for larger temporary files. One conversion and one preview can run concurrently. Restrict the storage servers and camera network to trusted systems. The internal Ruby listener stays on container loopback. NaCl Box message encryption relies on trusted delivery of the scripts and public key.
+Apply changes with `docker compose up -d --wait app`. Increase the Compose tmpfs allocation for larger temporary files. One conversion and one preview can run concurrently. Restrict the storage servers and camera network to trusted systems. The internal Ruby listener stays on container loopback. NaCl Box message encryption relies on trusted delivery of the scripts and public key.
+
+### Private data on the host
+
+The service uses bind mounts under `./data` next to `compose.yaml`. Fresh installations use no named volumes. Inside Docker, each directory below belongs to UID and GID `10001:10001` with permissions `0700`. Host IDs can differ under rootless Docker or user namespace remapping. The offline preparation helper uses temporary permissions to set ownership and validate the directories. The regular service runs as UID 10001 with all Linux capabilities dropped and a read-only container filesystem.
+
+| Host path | Container path | Contents and access |
+| --- | --- | --- |
+| `./data/state` | `/data/state` | Encrypted application state and lock |
+| `./data/cams` | `/data/cams` | Per-camera JPEG previews |
+| `./data/config` | `/config` | Installation marker |
+| `./data/keys` | `/keys` | Encryption key, read-only during normal operation |
+| `./data/tls` | `/tls` | Caddy certificates and private CA keys |
+| `./data/backups` | `/backups` | Encrypted backups, mounted only for offline maintenance |
+
+Keep `./data` outside public web directories, Git and release archives. Private JPEGs are readable as ordinary files. Encrypt host storage, restrict access to Docker and keep the original file permissions. Camera recordings remain on the NAS.
 
 ### Backup and recovery
 
-Application code lives in the read-only image. Docker maintains separate `data`, `config`, `keys`, `tls` and `backups` volumes. The `tls` volume contains private CA keys. The web service has no access to the backups volume. Private JPEGs in the data volume are readable as ordinary files. Encrypt the volume and host storage, restrict file permissions and limit access to the Docker daemon. **Never use `docker compose down -v` on an installation you want to keep.**
+Stop the service before offline maintenance. In the project root, run the following commands to create and list verified backups and restart the service.
 
 ```sh
 docker compose stop app
-docker compose -f compose.yaml -f compose.maintenance.yaml run --rm app ruby bin/maintenance backup
-docker compose -f compose.yaml -f compose.maintenance.yaml run --rm app ruby bin/maintenance list
+docker compose -f compose.yaml -f dockerbuild/compose.maintenance.yaml run --rm --no-deps app ruby bin/maintenance backup
+docker compose -f compose.yaml -f dockerbuild/compose.maintenance.yaml run --rm --no-deps app ruby bin/maintenance list
 docker compose start app
 ```
 
-To roll back the same intact installation, stop the app, run `docker compose -f compose.yaml -f compose.maintenance.yaml run --rm app ruby bin/maintenance restore FILE.enc` with the selected filename and confirm after checking the details. The maintenance service verifies a fresh backup before replacing the current data. Backups include accounts, camera settings, IP rules and a limited audit log. A restore can reactivate old permissions and TOTP credentials. Review accounts, blocks, camera folders and deletions on an isolated network, rotate affected authentication factors and clear stale previews before reopening access.
+To restore an earlier backup to the same intact installation, replace `FILE.enc` with a filename from the list. Review the details before typing `YES` in the interactive terminal.
 
-For disaster recovery, also take a consistent snapshot of the volumes while the services are stopped. Keep protected copies of the keys and installation marker separately. The app needs the matching key to read the data. Back up NAS originals separately. The maintenance backup alone cannot restore an empty replacement host.
+```sh
+docker compose stop app
+docker compose -f compose.yaml -f dockerbuild/compose.maintenance.yaml run --rm --no-deps app ruby bin/maintenance restore FILE.enc
+docker compose start app
+```
+
+The maintenance tool verifies a fresh backup before replacing the current data. Backups include accounts, camera settings, IP rules and a limited audit log. A restore can reactivate old permissions and TOTP credentials. Review accounts, blocks, camera folders and deletions on an isolated network, rotate affected authentication factors and clear stale previews before reopening access.
+
+For disaster recovery, also take a consistent snapshot of `./data` while the service is stopped. Preserve ownership and permissions, including hidden files. Keep protected copies of `.env`, the encryption key and installation marker separately. The app needs the matching key to read the data. Keep an independent backup off the Docker host. Back up NAS originals separately. A maintenance backup alone cannot restore an empty replacement host.
 
 ### Development and testing
 
 ```sh
 docker compose config --quiet
-docker compose -f compose.yaml -f compose.maintenance.yaml config --quiet
-docker build --target test -t nvrviewer:test .
+docker compose -f compose.yaml -f dockerbuild/compose.maintenance.yaml config --quiet
+docker build -f dockerbuild/Dockerfile --target test -t nvrviewer:test .
 docker run --rm --tmpfs /tmp nvrviewer:test
 ```
 

@@ -1,14 +1,14 @@
 # Linux Landlock confinement
 
-The container starts Caddy and the Ruby web service as separate processes. The launcher in [lib/landlock.c](../lib/landlock.c) gives each process a different set of filesystem permissions. Ruby uses [lib/sandbox.rb](../lib/sandbox.rb) to start the storage reader and FFmpeg under additional restrictions. Child rules can only narrow the permissions inherited from the web service.
+The container starts Caddy and the Ruby web service as separate processes. The launcher in [app/lib/landlock.c](../app/lib/landlock.c) gives each process a different set of filesystem permissions. Ruby uses [app/lib/sandbox.rb](../app/lib/sandbox.rb) to start the storage reader and FFmpeg under additional restrictions. Child rules can only narrow the permissions inherited from the web service.
 
 ## Check the deployment host
 
-Build the image, then query the kernel from inside the container with its normal security settings.
+The [installer](../install.sh) checks Landlock before initializing the application. To inspect the kernel independently, run these commands from the project root. The disposable container does not mount any host data.
 
 ```sh
-docker compose build app
-docker compose run --rm --no-deps app /app/bin/landlock --abi
+docker build -f dockerbuild/Dockerfile -t nvrviewer:landlock-probe .
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true nvrviewer:landlock-probe /app/bin/landlock --abi
 ```
 
 The command prints the available Landlock ABI as a number. A result of `0` means the kernel or container runtime reported `ENOSYS` or `EOPNOTSUPP`. An unexpected error such as a denied system call with `EPERM` exits with status 125. A version number alone cannot confirm that every rule can be installed. Start the service and check its health as well.
@@ -33,19 +33,19 @@ The launcher accepts `/app/bin/landlock PROFILE COMMAND [args...]`. The supervis
 
 | Profile | Application access | Network behavior |
 | --- | --- | --- |
-| `web` | Ruby can read `/app` and `/keys`, write under `/data`, `/config`, and `/tmp`, and read `/proc/self/status` and `/proc/self/io` for the System page. It can start the launcher, storage reader, timeout utility, and FFmpeg. It cannot read `/tls` or `/backups`. | The Ruby HTTP service binds to loopback. Its children need to reach camera shares. The web profile places no additional TCP restrictions on them. |
+| `web` | Ruby can read `/app` and `/keys`, write to `/data/state`, `/data/cams`, `/config`, and `/tmp`, and read `/proc/self/status` and `/proc/self/io` for the System page. It can start the launcher, storage reader, timeout utility, and FFmpeg. It cannot read `/tls` or `/backups`. | The Ruby HTTP service binds to loopback. Its children need to reach camera shares. The web profile places no additional TCP restrictions on them. |
 | `proxy` | Caddy can read `/app/Caddyfile` and manage certificates and configuration under `/tls`. It cannot read account data, keys, backups, application configuration in `/config`, or the setup directory under `/tmp/nvr`. | Caddy accepts HTTPS and QUIC traffic and forwards approved routes to the loopback HTTP service. |
-| `media` | The timeout utility and FFmpeg receive the recording and destination through standard descriptors. They have no path access to the application, its volumes, or `/tmp`. | ABI 4 and later deny TCP connect and bind. The application also restricts FFmpeg input protocols. |
-| `reader` | The native reader receives connection details through a pipe. It can execute its own binary and read required system files, including name resolution and Samba configuration. It cannot read persistent application volumes or `/tmp/nvr`. | The reader needs outbound access to SMB and NFS servers. Restrict destinations at the network boundary. |
+| `media` | The timeout utility and FFmpeg receive the recording and destination through standard descriptors. They have no path access to the application, its data directories, or `/tmp`. | ABI 4 and later deny TCP connect and bind. The application also restricts FFmpeg input protocols. |
+| `reader` | The native reader receives connection details through a pipe. It can execute its own binary and read required system files, including name resolution and Samba configuration. It cannot read persistent application directories or `/tmp/nvr`. | The reader needs outbound access to SMB and NFS servers. Restrict destinations at the network boundary. |
 
-For local tests, `NVR_LOCAL_ROOT` can grant the web service read access to an additional directory. Use a canonical absolute path to a separate test directory. The launcher rejects the filesystem root, protected volume paths, and several system directories. Leave this variable unset for NAS access. Never mount sensitive directories underneath an allowed tree.
+For local tests, `NVR_LOCAL_ROOT` can grant the web service read access to an additional directory. Use a canonical absolute path to a separate test directory. The launcher rejects the filesystem root, protected mount paths, and several system directories. Leave this variable unset for NAS access. Never mount sensitive directories underneath an allowed tree.
 
 ## Verification and limits
 
 Run the profile tests on the deployment kernel using a disposable test image.
 
 ```sh
-docker build --target test -t nvrviewer:test .
+docker build -f dockerbuild/Dockerfile --target test -t nvrviewer:test .
 docker run --rm --network none nvrviewer:test ruby -Ilib:test test/landlock_test.rb -v
 ```
 
@@ -53,4 +53,4 @@ The tests cover invalid settings, default refusal on unsupported hosts, explicit
 
 Caddy may log a warning about reading `/proc/self/mountinfo` while detecting CPU limits. The proxy profile intentionally denies this access. Verify service health and the active ABI on the System page.
 
-Landlock limits specific operations. It does not hide every filename or metadata field, revoke access to already opened files, or prevent all interprocess communication. TCP rules do not cover UDP or pathname-based Unix sockets. The profiles share an operating system account. The supervisor, separately launched maintenance tools, and Docker health checks are trusted processes outside these four profiles. The health check needs the public root certificate from the TLS volume. Keep control of Docker and host access restricted, preserve the read-only container filesystem and dropped capabilities, and protect all volumes independently.
+Landlock limits specific operations. It does not hide every filename or metadata field, revoke access to already opened files, or prevent all interprocess communication. TCP rules do not cover UDP or pathname-based Unix sockets. The profiles share an operating system account. The supervisor, separately launched maintenance tools, and Docker health checks are trusted processes outside these four profiles. The health check needs the public root certificate from the TLS directory. Keep control of Docker and host access restricted, preserve the read-only container filesystem and dropped capabilities, and protect each directory under `./data` on the host.
