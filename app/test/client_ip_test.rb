@@ -155,6 +155,25 @@ class ClientIPTest < Minitest::Test
     end
   end
 
+  def test_proxy_receives_the_matching_sign_in_script_for_both_forms
+    Dir.mktmpdir do |dir|
+      store = NVR::Store.new(data: dir, config: dir, keys: dir, create: true)
+      web = build_web(store, NVR::Auth.new(store))
+      get = ->(path) { send_request(web, request(path, '192.0.2.10', '10.0.0.42')) }
+      script = get.call('/login.js')
+      assert_equal 200, script.status
+      url = "/login.js?v=#{Digest::SHA256.hexdigest(script.body)[0, 12]}"
+      %w[/ /setup].each do |path|
+        page = get.call(path)
+        assert_equal 'no-store', page['cache-control']
+        assert_includes page.body, %(src="#{url}")
+      end
+      assert_equal script.body, get.call(url).body
+    ensure
+      store&.close
+    end
+  end
+
   def test_public_setup_cannot_consume_a_valid_token_or_change_installation
     Dir.mktmpdir do |dir|
       store = NVR::Store.new(data: dir, config: dir, keys: dir, create: true)

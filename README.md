@@ -208,6 +208,7 @@ Replace `3000` in the last command if you use a custom `NVR_PORT`. Open `http://
 | --- | --- |
 | Cannot bind the address or port | Confirm `NVR_BIND` appears in `ip -brief address`. Check for a port conflict and allow the selected TCP port from the intended client. |
 | Blank page, 502 or disconnected WebSocket behind a proxy | Use HTTP on the upstream port. Check [forwarded headers and WebSocket upgrades](docs/http.md#trusted-reverse-proxies). |
+| A red “Checking your details…” message flashes during successful sign-in | [Upgrade the running container](#upgrade-an-existing-installation) and reload the sign-in page. In the browser’s Network tab, look for `login.js?v=…`. If you still see the old script, clear any cached viewer pages and scripts at the proxy and disable caching for the viewer. |
 | Both `/` and `/setup` return 403 | For direct access, clear `NVR_TRUSTED_PROXIES`, remove legacy `NVR_TRUSTED_PROXY` and check shell overrides. Run `docker compose up -d --force-recreate --wait app` to apply the change. See [Fix a 403 on both pages](docs/http.md#fix-a-403-on-both-pages). |
 | Browser attempts HTTPS on port 3000 | Check the URL with `curl` as in [step 6](#6-check-http-access). Review saved bookmarks and browser HTTPS policies. Use a separate LAN hostname or an HTTPS proxy if the old hostname requires HTTPS. |
 | Token unavailable, invalid or expired | Check `docker compose ps`. Use the running app container and request a fresh token. Only the newest token works. After setup, use `/` to sign in or follow [local recovery](docs/auth.md). |

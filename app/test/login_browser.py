@@ -1,4 +1,4 @@
-"""Offline check for sign-in, setup and verification with a delayed response."""
+"""Offline check for transient alerts during setup, sign-in and verification."""
 
 import shutil
 from pathlib import Path
@@ -32,13 +32,14 @@ def check_pending(page, progress):
         field.fill("test-account")
     panel = page.locator("main")
     button = page.get_by_role("button")
+    before = panel.bounding_box() if page.locator("[role=alert]").is_hidden() else None
     button.click()
     assert button.is_disabled()
-    assert not page.locator("[role=alert]").text_content()
-    before = panel.bounding_box()
+    assert page.locator("[role=alert]").is_hidden()
     page.get_by_role("button", name=progress, exact=True).wait_for()
-    assert not page.locator("[role=alert]").text_content()
-    assert panel.bounding_box() == before
+    assert page.locator("[role=alert]").is_hidden()
+    if before:
+        assert panel.bounding_box() == before
 
 
 if __name__ == "__main__":
@@ -46,15 +47,35 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
         page = browser.new_page()
         page.route("**/*", serve)
-        page.goto("http://viewer.test/setup")
+        # A redirect can remove an alert before a normal assertion sees it.
+        alerts = []
+        page.on("console", lambda msg: alerts.append(msg.text) if msg.text == "visible alert" else None)
+        page.add_init_script("""
+          new MutationObserver(() => {
+            if (document.querySelector('[role=alert]')?.offsetHeight) console.debug('visible alert');
+          }).observe(document, {subtree: true, attributes: true, childList: true, characterData: true});
+        """)
+        page.goto("https://viewer.test/setup")
         check_pending(page, "Creating account…")
-        page.goto("http://viewer.test/")
+        with page.expect_navigation():
+            page.evaluate("complete({})")
+        page.locator("[name=name]").fill("test-account")
+        page.locator("[name=password]").fill("test-password")
+        page.locator("[name=password]").press("Enter")
+        with page.expect_navigation():
+            page.evaluate("complete({})")
+        assert not alerts
         check_pending(page, "Signing in…")
         page.evaluate("fail()")
         assert page.get_by_role("alert").inner_text() == "Sign-in failed."
+        assert alerts
+        alerts.clear()
         assert page.get_by_role("button", name="Sign in").is_enabled()
         assert page.locator("[name=password]").input_value() == ""
         check_pending(page, "Signing in…")
         page.evaluate("complete({challenge:'test'})")
         check_pending(page, "Verifying…")
+        with page.expect_navigation():
+            page.evaluate("complete({})")
+        assert not alerts
         browser.close()

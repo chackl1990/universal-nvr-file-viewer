@@ -31,6 +31,11 @@ module NVR
       @assets = (PUBLIC + PRIVATE + %w[login.html setup.html viewer.html]).to_h do |name|
         [name, File.binread(File.expand_path("../public/#{name}", __dir__))]
       end
+      # Keep the form and its script together across upgrades, even behind a caching proxy.
+      login_version = Digest::SHA256.hexdigest(@assets.fetch('login.js'))[0, 12]
+      %w[login.html setup.html].each do |page|
+        @assets.fetch(page).sub!('/login.js', "/login.js?v=#{login_version}")
+      end
     end
 
     def shutdown
